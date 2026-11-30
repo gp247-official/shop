@@ -13,4 +13,17 @@ class ShopCategoryDescription extends Model
     public $table = GP247_DB_PREFIX.'shop_category_description';
     protected $connection = GP247_DB_CONNECTION;
     protected $guarded    = [];
+
+    /**
+     * A category name written through this model marks the category's products stale in the search index.
+     *
+     * @return void
+     *
+     * @aidlc-unit compat-foundation
+     * @aidlc-story US-CMP-product-search-index-schema
+     */
+    protected static function booted()
+    {
+        static::saved(fn ($row) => \GP247\Shop\Search\ProductSearch::categoryChanged((string) $row->category_id));
+    }
 }

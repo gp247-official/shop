@@ -4,6 +4,9 @@ namespace GP247\Shop\Api\V2;
 
 use GP247\Core\Api\V2\ApiQuery;
 use GP247\Shop\Models\ShopProduct;
+use GP247\Shop\Search\ProductSearch;
+use GP247\Shop\Search\ProductSearchQuery;
+use GP247\Shop\Search\ProductSearchResult;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -50,17 +53,34 @@ final class ProductQuery
     }
 
     /**
-     * Search by SKU or name (any language).
+     * Search through the product search service (US-CMP-api-v2-query-parameters): the same index and word-prefix
+     * matching as the storefront, every language unless `lang` is given; without `sort` the best matches come first.
+     * With no index yet, the former bound LIKE on SKU or name (any language).
      *
-     * @return callable
+     * @return callable fn(Builder $q, string $term): void
+     *
+     * @aidlc-adr compat-foundation_product-search-db-index
      */
     public static function search(): callable
     {
         $t = (new ShopProduct)->getTable();
 
-        return fn (Builder $q, string $term) => $q->where(function (Builder $w) use ($t, $term) {
-            $w->where($t . '.sku', 'like', ApiQuery::like($term))
-              ->orWhereHas('descriptions', fn ($d) => $d->where('name', 'like', ApiQuery::like($term)));
-        });
+        return function (Builder $q, string $term) use ($t): void {
+            $request = request();
+            $lang = (string) $request->query('lang', '');
+            $search = app(ProductSearch::class);
+            $result = $search->search(ProductSearchQuery::make($term, $lang !== '' ? ApiQuery::lang($request) : null, null, ProductSearchQuery::CONTEXT_API));
+            if ($result->mode !== ProductSearchResult::MODE_LIKE) {
+                // WHY not with updated_since: sync mode pages by (updated_at, id); a relevance order in front breaks its cursor.
+                $rank = (string) $request->query('sort', '') === '' && $request->query('updated_since') === null;
+                $search->constrain($q, $result, $t . '.id', $rank);
+
+                return;
+            }
+            $q->where(function (Builder $w) use ($t, $term) {
+                $w->where($t . '.sku', 'like', ApiQuery::like($term))
+                  ->orWhereHas('descriptions', fn ($d) => $d->where('name', 'like', ApiQuery::like($term)));
+            });
+        };
     }
 }

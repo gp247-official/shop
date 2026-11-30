@@ -81,6 +81,8 @@ class ShopCategory extends Model
         static::deleting(function ($category) {
             // Own SEO values go with the content (US-SEO-content-meta).
             \GP247\Front\Library\SeoContentMeta::forget('category', $category->id);
+            // Its products lose this category name in the search index (marked before the links go).
+            \GP247\Shop\Search\ProductSearch::categoryChanged((string) $category->id);
             //Delete category descrition
             $category->descriptions()->delete();
             $category->products()->detach();
@@ -98,6 +100,14 @@ class ShopCategory extends Model
         static::creating(function ($model) {
             if (empty($model->{$model->getKeyName()})) {
                 $model->{$model->getKeyName()} = gp247_generate_id();
+            }
+        });
+
+        // Category names are in the product search index (US-CMP-product-search-index-schema).
+        // Only a touch (the writer saved new texts): sort, status or parent do not change what is indexed.
+        static::updated(function ($category) {
+            if (array_diff(array_keys($category->getChanges()), [$category->getUpdatedAtColumn()]) === []) {
+                \GP247\Shop\Search\ProductSearch::categoryChanged((string) $category->id);
             }
         });
     }

@@ -179,6 +179,8 @@ class ProductDuplicator extends CatalogWriter
         }
         if ($rows !== []) {
             ShopProductDescription::insert($rows);
+            // Query-builder insert: no model event, so queue the copy for the search index (US-CMP-product-search-index-schema).
+            \GP247\Shop\Search\ProductSearch::touch([(string) $copy->id]);
         }
     }
 

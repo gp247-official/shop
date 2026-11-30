@@ -7,6 +7,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Livewire\Livewire;
 use ReflectionClass;
 use GP247\Shop\Tests\TestCase;
+use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
 
 /**
  * Feature tests for ProductFilter Livewire component (US-LW-005).
@@ -27,6 +28,7 @@ use GP247\Shop\Tests\TestCase;
 class ProductFilterTest extends TestCase
 {
     use DatabaseTransactions;
+    use ProductSearchFixtures;
 
     // -------------------------------------------------------------------------
     // 1. Class structure & contract
@@ -518,5 +520,23 @@ class ProductFilterTest extends TestCase
         $component->assertSet('initialTag', null)
             ->assertSet('initialCategory', null)
             ->assertSet('brand', '');
+    }
+
+    /**
+     * A keyword holding % or _ is plain text, not a wildcard: it never lists every product (US-LW-005).
+     */
+    public function test_percent_and_underscore_in_the_keyword_are_plain_characters(): void
+    {
+        $code = $this->searchCode();
+        $this->makeSearchProduct(['en' => "Mug {$code}"]);
+        app()->setLocale('en');
+
+        foreach ([fn () => $this->searchIndexEmpty(), fn () => $this->searchIndexReady()] as $state) {
+            $state();
+            foreach (['%', '_', '%%'] as $keyword) {
+                $total = (new \GP247\Shop\Models\ShopProduct)->setLimit(1)->setPaginate()->setKeyword($keyword)->getData()->total();
+                $this->assertSame(0, $total, "keyword {$keyword}");
+            }
+        }
     }
 }

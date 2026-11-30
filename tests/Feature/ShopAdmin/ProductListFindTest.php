@@ -11,11 +11,14 @@ use Livewire\Livewire;
 use GP247\Core\Testing\InteractsWithAdminUser;
 use GP247\Shop\Tests\Feature\ShopAdmin\Support\MakesShopProducts;
 use GP247\Shop\Tests\TestCase;
+use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
+use GP247\Shop\Search\ProductSearch;
 
 /**
  * Finding a product on the admin product LIST: the search box also matches the
  * product name in the admin's current language, and the category filter is a
- * searchable select.
+ * searchable select. With the search index built, each typed word matches the
+ * beginning of a word, accents ignored.
  *
  * @aidlc-unit shop-admin
  * @aidlc-story US-SADM-product-list-find
@@ -25,6 +28,7 @@ class ProductListFindTest extends TestCase
     use DatabaseTransactions;
     use InteractsWithAdminUser;
     use MakesShopProducts;
+    use ProductSearchFixtures;
 
     protected function setUp(): void
     {
@@ -130,5 +134,50 @@ class ProductListFindTest extends TestCase
             ->set('filterCategory', null)
             ->assertSee('ZZ-IN-' . $code)
             ->assertSee('ZZ-OUT-' . $code);
+    }
+
+    public function test_with_the_index_built_an_unaccented_keyword_finds_the_accented_name(): void
+    {
+        $code = strtolower(substr(uniqid(), -6)) . 'k';
+        $product = $this->makeProduct('ZZ Ấm đun nước ' . $code, ['sku' => 'ZZ-VIAC-' . $code]);
+        ProductSearch::touch([$product->id]);
+        $this->searchIndexReady();
+        app()->setLocale('en');
+
+        Livewire::test(ProductManager::class)
+            ->set('keyword', 'am dun ' . $code)
+            ->assertSee('ZZ-VIAC-' . $code);
+    }
+
+    public function test_with_the_index_built_a_word_matches_by_its_beginning_and_a_sku_by_its_start(): void
+    {
+        $code = strtolower(substr(uniqid(), -6)) . 'k';
+        $product = $this->makeProduct('ZZ Kettle ' . $code, ['sku' => 'ZZ-PREF-' . $code . '-001']);
+        ProductSearch::touch([$product->id]);
+        $this->searchIndexReady();
+        app()->setLocale('en');
+
+        Livewire::test(ProductManager::class)
+            ->set('keyword', 'kett ' . $code)
+            ->assertSee('ZZ-PREF-' . $code)
+            ->set('keyword', 'ettle ' . $code)
+            ->assertDontSee('ZZ-PREF-' . $code . '-001')
+            ->set('keyword', 'ZZ-PREF-' . $code)
+            ->assertSee('ZZ-PREF-' . $code . '-001');
+    }
+
+    public function test_with_the_index_built_a_sku_is_found_even_without_a_text_in_the_admin_language(): void
+    {
+        $code = strtoupper(substr(uniqid(), -6)) . 'K';
+        $product = $this->makeProduct('ZZ Only english ' . $code, ['sku' => 'ZZ-NOLANG-' . $code]);
+        ShopProductDescription::where('product_id', $product->id)->where('lang', '!=', 'en')->delete();
+        ProductSearch::touch([$product->id]);
+        $this->searchIndexReady();
+        app()->setLocale('vi');
+
+        Livewire::test(ProductManager::class)
+            // Typed in lower case: the box echoes the keyword, the list shows the SKU as stored.
+            ->set('keyword', strtolower('ZZ-NOLANG-' . $code))
+            ->assertSee('ZZ-NOLANG-' . $code);
     }
 }

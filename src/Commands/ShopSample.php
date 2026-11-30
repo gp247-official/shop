@@ -109,6 +109,13 @@ class ShopSample extends GP247Command
         ] as $table) {
             DB::connection(GP247_DB_CONNECTION)->table(GP247_DB_PREFIX.$table)->truncate();
         }
+        // The search index only mirrors the catalog just emptied; the sample products are queued for it as they are
+        // created (model hook) and written when the command ends (US-CMP-product-search-index-schema).
+        if (\GP247\Shop\Search\IndexState::available()) {
+            foreach (['shop_search_posting', 'shop_search_doc'] as $table) {
+                DB::connection(GP247_DB_CONNECTION)->table(GP247_DB_PREFIX.$table)->truncate();
+            }
+        }
     }
 
     /**

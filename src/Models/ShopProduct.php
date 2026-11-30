@@ -445,6 +445,10 @@ class ShopProduct extends Model
         // deletions (ADR api-admin-write_model-hook-event-emission).
         static::updated(fn ($product) => \GP247\Shop\Services\ShopEvents::productUpdated($product));
         static::deleted(fn ($product) => \GP247\Shop\Services\ShopEvents::productDeleted($product));
+
+        // Search index: queued here, written once after the response (US-CMP-product-search-index-schema).
+        static::saved(fn ($product) => \GP247\Shop\Search\ProductSearch::touch([$product->id]));
+        static::deleted(fn ($product) => \GP247\Shop\Search\ProductSearch::forget([$product->id]));
     }
 
     /*
@@ -1352,23 +1356,32 @@ class ShopProduct extends Model
         //Select field - remove store_id from select to prevent duplicates
         $dataSelect = $this->getTable().'.*, '.$tableDescription.'.name, '.$tableDescription.'.keyword, '.$tableDescription.'.description';
 
-        //description
-        $query = $query
-            //join description
-            ->leftJoin($tableDescription, $tableDescription . '.product_id', $this->getTable() . '.id')
-            ->where($tableDescription . '.lang', gp247_get_locale());
-
-        //search keyword
-        if ($this->gp247_keyword !='') {
-            $query = $query->where(function ($sql) use ($tableDescription) {
-                $sql->where($tableDescription . '.name', 'like', '%' . $this->gp247_keyword . '%')
-                    ->orWhere($tableDescription . '.keyword', 'like', '%' . $this->gp247_keyword . '%')
-                    ->orWhere($tableDescription . '.description', 'like', '%' . $this->gp247_keyword . '%')
-                    ->orWhere($this->getTable() . '.sku', 'like', '%' . $this->gp247_keyword . '%');
-            });
+        //search keyword (US-storefront-product-search-index): asked first, it decides how texts are read
+        $search = $this->gp247_keyword != '' ? $this->searchKeyword($storeId) : null;
+        if ($search !== null && $this->inRelevanceWindow($search)) {
+            $search = app(\GP247\Shop\Search\ProductSearch::class)
+                ->window($search, (int) config('gp247-config.shop.search_relevance_window', 1000), fn (array $ids) => $this->listedIds($ids, $storeId));
         }
 
-        $query = $query->selectRaw($dataSelect);
+        if ($search !== null && $this->readsTextsAfterPage($search)) {
+            // WHY: the index only lists products that have a text in this language, so the description join is not
+            // needed to filter — joining it for every match before sort / limit / count was what made a common word
+            // slow on a large catalog. Texts are read for the rows of the page only.
+            $query = $query->selectRaw($this->getTable().'.*');
+            $query->afterQuery(fn ($rows) => $this->attachTexts($rows, $tableDescription));
+        } else {
+            //description
+            $query = $query
+                //join description
+                ->leftJoin($tableDescription, $tableDescription . '.product_id', $this->getTable() . '.id')
+                ->where($tableDescription . '.lang', gp247_get_locale());
+
+            $query = $query->selectRaw($dataSelect);
+        }
+
+        if ($search !== null) {
+            $this->applySearchKeyword($query, $tableDescription, $search);
+        }
         $query = $query->with('promotionPrice');
         $query = $query->with('store');
 
@@ -1409,6 +1422,160 @@ class ShopProduct extends Model
         }
 
         return $query;
+    }
+
+    /**
+     * Ask the product search service for the storefront keyword (driver chosen by the root admin, `database` by
+     * default; LIKE fallback while the index is not built).
+     *
+     * @param string|int|null $storeId Store being browsed.
+     * @return \GP247\Shop\Search\ProductSearchResult
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-product-search-index
+     */
+    protected function searchKeyword($storeId)
+    {
+        return app(\GP247\Shop\Search\ProductSearch::class)->search(\GP247\Shop\Search\ProductSearchQuery::make(
+            (string) $this->gp247_keyword, gp247_get_locale(), $storeId !== null ? (string) $storeId : null,
+            \GP247\Shop\Search\ProductSearchQuery::CONTEXT_STOREFRONT
+        ));
+    }
+
+    /**
+     * Narrow the storefront query to a search answer: with no sort picked by the shopper, best matches come first.
+     * With no index yet, the former "contains" search runs on name, keyword, short description and SKU — `%` and `_`
+     * escaped so they are plain characters.
+     *
+     * @param \Illuminate\Database\Eloquent\Builder $query Main storefront query.
+     * @param string $tableDescription Product description table.
+     * @param \GP247\Shop\Search\ProductSearchResult $result
+     * @return void
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-product-search-index, US-LW-005
+     * @aidlc-adr compat-foundation_product-search-db-index
+     */
+    protected function applySearchKeyword($query, string $tableDescription, $result): void
+    {
+        if ($result->mode === \GP247\Shop\Search\ProductSearchResult::MODE_LIKE) {
+            $like = \GP247\Shop\Search\LikeFallback::pattern((string) $this->gp247_keyword);
+            $query->where(function ($sql) use ($tableDescription, $like) {
+                $sql->where($tableDescription . '.name', 'like', $like)
+                    ->orWhere($tableDescription . '.keyword', 'like', $like)
+                    ->orWhere($tableDescription . '.description', 'like', $like)
+                    ->orWhere($this->getTable() . '.sku', 'like', $like);
+            });
+
+            return;
+        }
+        $rank = empty($this->gp247_sort) && !$this->gp247_random;
+        app(\GP247\Shop\Search\ProductSearch::class)->constrain($query, $result, $this->getTable() . '.id', $rank);
+    }
+
+    /**
+     * Whether the page's texts can be read after paging instead of joined: the `database` index answered (it holds
+     * only products with a text in the language searched) and no sort uses a description column.
+     *
+     * @param \GP247\Shop\Search\ProductSearchResult $result
+     * @return bool
+     */
+    protected function readsTextsAfterPage($result): bool
+    {
+        $fromIndex = $result->mode === \GP247\Shop\Search\ProductSearchResult::MODE_SUBQUERY
+            || ($result->mode === \GP247\Shop\Search\ProductSearchResult::MODE_IDS && $result->driver === 'database');
+        if (!$fromIndex) {
+            return false;
+        }
+        // Plugin conditions (setMoreQuery) may name description columns: keep the join for them.
+        if (!empty($this->gp247_moreQuery)) {
+            return false;
+        }
+        $tableDescription = (new ShopProductDescription)->getTable();
+        foreach ((array) $this->gp247_sort as $rowSort) {
+            $column = is_array($rowSort) ? (string) ($rowSort[0] ?? '') : '';
+            if (str_starts_with($column, $tableDescription . '.') || in_array($column, ['name', 'keyword', 'description'], true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether a storefront keyword search only considers the most relevant products (ADR compat-foundation_product-search-db-index
+     * decision 8): the `database` index answered, the shopper picked no sort, no other filter narrows the list, no plugin added
+     * conditions, and the site has a single store. Anything else needs the product table to choose, so every match is considered.
+     *
+     * @param \GP247\Shop\Search\ProductSearchResult $result
+     * @return bool
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-product-search-index
+     */
+    protected function inRelevanceWindow($result): bool
+    {
+        if ($result->mode !== \GP247\Shop\Search\ProductSearchResult::MODE_SUBQUERY || !empty($this->gp247_sort) || $this->gp247_random) {
+            return false;
+        }
+        $filtered = count($this->gp247_category) || count($this->gp247_category_vendor) || count($this->gp247_brand)
+            || count($this->gp247_supplier) || count($this->gp247_array_ID) || $this->gp247_kind !== [] || $this->gp247_tag !== 'all'
+            || !empty($this->gp247_range_price) || !empty($this->gp247_tag_keyword) || $this->gp247_promotion == 1
+            || !empty($this->gp247_moreQuery);
+        if ($filtered) {
+            return false;
+        }
+
+        // WHY single store only: choosing the best products of one store needs a join on the product table — measured as
+        // costly as the search it replaces (1.1–1.8 s at 200k products).
+        return !gp247_store_check_multi_partner_installed() && !gp247_store_check_multi_store_installed();
+    }
+
+    /**
+     * Which of these products the storefront lists (on, approved, in stock when sold-out products are hidden) — a primary
+     * key lookup on at most a few thousand ids, so hidden products do not take places in the relevance window.
+     *
+     * @param array<int, string> $ids
+     * @param string|int|null $storeId
+     * @return array<int, string>
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-product-search-index
+     */
+    protected function listedIds(array $ids, $storeId): array
+    {
+        $query = static::query()->whereIn($this->getTable() . '.id', $ids)
+            ->where($this->getTable() . '.status', 1)->where($this->getTable() . '.approve', 1);
+        if (empty(gp247_config('product_display_out_of_stock', $storeId)) && !empty(gp247_config('product_stock', $storeId))) {
+            $query->where($this->getTable() . '.stock', '>', 0);
+        }
+
+        return $query->pluck($this->getTable() . '.id')->map(fn ($id) => (string) $id)->all();
+    }
+
+    /**
+     * Put name, keyword and short description of the current language on the rows of a page (one query).
+     *
+     * @param \Illuminate\Support\Collection $rows
+     * @param string $tableDescription
+     * @return \Illuminate\Support\Collection
+     */
+    protected function attachTexts($rows, string $tableDescription)
+    {
+        $ids = $rows->pluck('id')->filter()->map(fn ($id) => (string) $id)->all();
+        if ($ids === []) {
+            return $rows;
+        }
+        $texts = ShopProductDescription::query()->whereIn('product_id', $ids)->where('lang', gp247_get_locale())
+            ->get(['product_id', 'name', 'keyword', 'description'])->keyBy('product_id');
+        foreach ($rows as $row) {
+            $text = $texts->get((string) $row->id);
+            $row->setRawAttributes(array_merge($row->getAttributes(), [
+                'name' => $text->name ?? null, 'keyword' => $text->keyword ?? null, 'description' => $text->description ?? null,
+            ]), true);
+        }
+
+        return $rows;
     }
 
     /**

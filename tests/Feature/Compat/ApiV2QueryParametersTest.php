@@ -8,6 +8,7 @@ use GP247\Shop\Models\ShopProductDescription;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use GP247\Shop\Tests\Feature\Compat\Support\ApiFixtures;
 use GP247\Shop\Tests\TestCase;
+use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
 
 /**
  * v2 lists accept declared filter/sort fields, a search term, a language and a page
@@ -22,6 +23,7 @@ class ApiV2QueryParametersTest extends TestCase
 {
     use DatabaseTransactions;
     use ApiFixtures;
+    use ProductSearchFixtures;
 
     private const PRODUCTS = '/api/v2/front/product/list';
 
@@ -115,5 +117,30 @@ class ApiV2QueryParametersTest extends TestCase
 
         $this->assertArrayNotHasKey('content', $item);
         $this->assertArrayHasKey('content', $detail);
+    }
+
+    public function test_q_goes_through_the_search_index_across_languages_unless_lang_is_given(): void
+    {
+        $code = $this->searchCode();
+        $product = $this->makeSearchProduct(['en' => "Kettle {$code}", 'vi' => "Ấm đun {$code}"]);
+        $this->searchIndexReady();
+
+        $any = collect($this->getJson(self::PRODUCTS . '?q=' . urlencode("am dun {$code}"))->assertOk()->json('data'))->pluck('id')->all();
+        $this->assertSame([(string) $product->id], array_map('strval', $any));
+
+        $en = collect($this->getJson(self::PRODUCTS . '?lang=en&q=' . urlencode("am dun {$code}"))->assertOk()->json('data'))->pluck('id')->all();
+        $this->assertSame([], $en);
+    }
+
+    public function test_q_without_sort_lists_the_best_match_first(): void
+    {
+        $code = $this->searchCode();
+        $inDescription = $this->makeSearchProduct(['en' => ['name' => "Other {$code}", 'description' => 'a mug']]);
+        $inName = $this->makeSearchProduct(['en' => "Mug {$code}"]);
+        $this->searchIndexReady();
+
+        $ids = collect($this->getJson(self::PRODUCTS . '?q=' . urlencode("mug {$code}"))->assertOk()->json('data'))->pluck('id')->map(fn ($id) => (string) $id)->all();
+        $this->assertSame([(string) $inName->id, (string) $inDescription->id], $ids);
+        $this->assertSame(2, $this->getJson(self::PRODUCTS . '?q=' . urlencode("mug {$code}"))->json('meta.total'));
     }
 }

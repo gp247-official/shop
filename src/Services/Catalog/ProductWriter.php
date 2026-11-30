@@ -105,6 +105,8 @@ class ProductWriter extends CatalogWriter
                 if ($changed) {
                     // New texts move updated_at so "changed since" lists show the product (US-api-admin-write-shop-events).
                     $product->touch();
+                    // Texts are written with the query builder: queue the product for the search index explicitly.
+                    \GP247\Shop\Search\ProductSearch::touch([(string) $product->id]);
                     if ($current !== null) {
                         ShopEvents::productTouched($product, ['descriptions']);
                     }

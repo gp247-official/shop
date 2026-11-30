@@ -9,6 +9,7 @@ use GP247\Shop\Commands\ShopUninstall;
 use GP247\Shop\Commands\ShopUpdate;
 use GP247\Shop\Commands\ShopSample;
 use GP247\Shop\Commands\ShopClearCart;
+use GP247\Shop\Commands\ShopSearchIndex;
 use GP247\Shop\Middleware\CurrencyMiddleware;
 use GP247\Shop\Middleware\EmailIsVerifiedMiddleware;
 use GP247\Shop\Middleware\CustomerAuth;
@@ -54,6 +55,7 @@ class ShopServiceProvider extends ServiceProvider
                 ShopUpdate::class,
                 ShopSample::class,
                 ShopClearCart::class,
+                ShopSearchIndex::class,
             ]);
         } catch (\Throwable $e) {
             $msg = '#GP247-SHOP:: '.$e->getMessage().' - Line: '.$e->getLine().' - File: '.$e->getFile();
@@ -155,7 +157,16 @@ class ShopServiceProvider extends ServiceProvider
             // The erasure box polls its progress every second: not an operation worth a log row each.
             $logExcept = (string) config('gp247-config.admin.admin_log_livewire_except', \GP247\Core\AdminShell\Support\LivewireOperationLog::DEFAULT_EXCEPT);
             if (!in_array('tickErasure', array_map('trim', explode(',', $logExcept)), true)) {
-                config(['gp247-config.admin.admin_log_livewire_except' => trim($logExcept . ',tickErasure', ',')]);
+                $logExcept = trim($logExcept . ',tickErasure', ',');
+                config(['gp247-config.admin.admin_log_livewire_except' => $logExcept]);
+            }
+            // The search index rebuild polls one slice per second (US-SADM-product-search-settings).
+            if (!in_array('tickSearchIndex', array_map('trim', explode(',', $logExcept)), true)) {
+                config(['gp247-config.admin.admin_log_livewire_except' => trim($logExcept . ',tickSearchIndex', ',')]);
+            }
+            // "Product search index not built" in System alerts and gp247:doctor (US-SADM-product-search-settings).
+            if (class_exists(\GP247\Core\AdminShell\Support\AdminAlertRegistry::class) && function_exists('gp247_shop_installed') && gp247_shop_installed()) {
+                \GP247\Core\AdminShell\Support\AdminAlertRegistry::register(\GP247\Shop\Search\ProductSearchHealthCheck::class);
             }
 
             // REST API (v1 + v2) through the core seam, only once shop tables exist
@@ -502,6 +513,15 @@ class ShopServiceProvider extends ServiceProvider
             component: 'gp247-shop-admin::address-mapping-form',
             authUri: $prefix . '/shop_config',
             order: 11,
+        );
+
+        // Product search index and engine (US-SADM-product-search-settings). Same permission as the shop configuration.
+        \GP247\Core\AdminShell\Support\SettingsHubTabRegistry::register(
+            key: 'product_search',
+            label: 'admin.shop_config.search.tab',
+            component: 'gp247-shop-admin::product-search-settings',
+            authUri: $prefix . '/shop_config',
+            order: 12,
         );
     }
 

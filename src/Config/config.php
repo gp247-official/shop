@@ -36,6 +36,20 @@ return [
             'GP247_PREFIX_MEMBER_CHANGE_INFO' => env('GP247_PREFIX_MEMBER_CHANGE_INFO', 'change-infomation'),
         ],
 
+        // Product search drivers (ADR compat-foundation_product-search-driver-contract). A plugin adds an external
+        // engine in its service provider:
+        //   config(['gp247-config.shop.search_drivers' => array_merge(config('gp247-config.shop.search_drivers', []),
+        //       [['key' => 'meili', 'label' => 'Meilisearch', 'class' => MeiliDriver::class]])]);
+        // The class implements GP247\Shop\Search\ProductSearchDriver; the root admin picks it on Configuration › Search.
+        'search_drivers' => [
+            ['key' => 'database', 'label' => 'admin.shop_config.search.driver_database', 'class' => \GP247\Shop\Search\DatabaseDriver::class],
+        ],
+        // Most relevant products a storefront keyword search considers when the shopper picked no sort and no filter,
+        // on a single-store site: ranking a common word over the whole catalog is what costs (ADR product-search-db-index #8).
+        'search_relevance_window' => 1000,
+        // Seconds an external search driver may take; slower answers are ignored and the database index answers.
+        'search_driver_timeout' => 2.0,
+
         // Shipping provider registry (mod 20261017T185906, ADR shop-shipping_provider-capability-contract).
         // A shipping plugin adds itself in its Provider.php:
         //   config(['gp247-config.shop.shipping_providers.<PluginKey>' => ['driver' => Class, 'capabilities' => [...]]]);

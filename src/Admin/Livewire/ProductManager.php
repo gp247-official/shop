@@ -2,6 +2,10 @@
 
 namespace GP247\Shop\Admin\Livewire;
 
+use GP247\Shop\Search\LikeFallback;
+use GP247\Shop\Search\ProductSearch;
+use GP247\Shop\Search\ProductSearchQuery;
+use GP247\Shop\Search\ProductSearchResult;
 use GP247\Core\AdminShell\Infrastructure\HasCustomFields;
 use GP247\Core\AdminShell\Infrastructure\HasMultilingualDescriptions;
 use GP247\Core\AdminShell\Infrastructure\ResourcePanel;
@@ -198,10 +202,10 @@ class ProductManager extends ResourcePanel
     }
 
     /**
-     * Keyword filter: product columns match by bound LIKE as in the shared
-     * search; 'name' matches the product name in the admin's current language
-     * (the name the list shows), OR'd in the same group so the store scope of
-     * baseQuery() still applies to every match.
+     * Keyword filter through the product search service (US-SADM-product-list-find): each typed word matches the
+     * beginning of a word of the product in the admin's current language, accents ignored; SKU and slug match from
+     * their start. The list order is not changed. With no index yet, the former bound LIKE runs on SKU, slug and the
+     * name in the admin's language (wildcards escaped). The store scope of baseQuery() applies either way.
      *
      * @param \Illuminate\Database\Eloquent\Builder $query
      * @param array<int, string> $columns Searched columns, see searchable().
@@ -209,6 +213,7 @@ class ProductManager extends ResourcePanel
      *
      * @aidlc-unit shop-admin
      * @aidlc-story US-SADM-product-list-find
+     * @aidlc-adr compat-foundation_product-search-db-index
      */
     protected function applyKeywordSearch($query, array $columns): void
     {
@@ -217,8 +222,16 @@ class ProductManager extends ResourcePanel
             return;
         }
 
-        $needle = '%' . $keyword . '%';
         $locale = gp247_get_locale();
+        $search = app(ProductSearch::class);
+        $result = $search->search(ProductSearchQuery::make($keyword, $locale, $this->storeId() !== null ? (string) $this->storeId() : null, ProductSearchQuery::CONTEXT_ADMIN));
+        if ($result->mode !== ProductSearchResult::MODE_LIKE) {
+            $search->constrain($query, $result, $query->getModel()->getQualifiedKeyName());
+
+            return;
+        }
+
+        $needle = LikeFallback::pattern($keyword);
         $query->where(static function ($w) use ($columns, $needle, $locale): void {
             foreach ($columns as $column) {
                 if ($column === 'name') {

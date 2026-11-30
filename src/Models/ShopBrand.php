@@ -55,6 +55,8 @@ class ShopBrand extends Model
         }
         // before delete() method call this
         static::deleting(function ($brand) {
+            // Its products lose the brand name in the search index.
+            \GP247\Shop\Search\ProductSearch::brandChanged((string) $brand->id);
             // Own SEO values go with the content (US-SEO-content-meta).
             \GP247\Front\Library\SeoContentMeta::forget('brand', $brand->id);
 
@@ -70,6 +72,13 @@ class ShopBrand extends Model
         static::creating(function ($model) {
             if (empty($model->{$model->getKeyName()})) {
                 $model->{$model->getKeyName()} = gp247_generate_id();
+            }
+        });
+
+        // The brand name is in the product search index (US-CMP-product-search-index-schema).
+        static::updated(function ($brand) {
+            if ($brand->wasChanged('name')) {
+                \GP247\Shop\Search\ProductSearch::brandChanged((string) $brand->id);
             }
         });
     }

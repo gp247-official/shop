@@ -593,6 +593,10 @@ return new class extends Migration
         foreach (['shop_product', 'shop_category', 'shop_brand', 'shop_supplier', 'shop_customer', 'shop_order'] as $name) {
             $schema->table(GP247_DB_PREFIX . $name, fn (Blueprint $table) => $table->index('updated_at'));
         }
+
+        // Product search index: shop_search_term, shop_search_doc, shop_search_posting (US-CMP-product-search-index-schema);
+        // upgrade 2026_11_29_120000_create_shop_product_search_tables adds them on existing sites, same definition.
+        \GP247\Shop\Search\SearchIndexSchema::create($schema);
     }
 
     /**
@@ -636,6 +640,7 @@ return new class extends Migration
         $schema->dropIfExists(GP247_DB_PREFIX.'shop_sessions');
         $schema->dropIfExists(GP247_DB_PREFIX.'shop_tax');
         $schema->dropIfExists(GP247_DB_PREFIX.'shop_product_download');
+        \GP247\Shop\Search\SearchIndexSchema::drop($schema);
 
     }
 };
