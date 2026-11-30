@@ -367,6 +367,9 @@
             @endforeach
         </x-gp247::table>
 
-        <div class="mt-4">{{ $rows->links('gp247-admin::partials.pagination') }}</div>
+        {{-- A broad search shows its page before the total is counted (US-SADM-product-list-find). --}}
+        <div class="mt-4">{{ $rows instanceof \Illuminate\Contracts\Pagination\LengthAwarePaginator
+            ? $rows->links('gp247-admin::partials.pagination')
+            : $rows->links('gp247-admin::partials.pagination-pending', ['countAction' => 'countSearchTotal']) }}</div>
     </x-gp247::card>
 </div>

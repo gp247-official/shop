@@ -167,6 +167,12 @@ class ProductSearch
         if ($result->mode !== ProductSearchResult::MODE_SUBQUERY || $result->subquery === null) {
             return;
         }
+        if (!$rank && $result->broad && $result->members !== null) {
+            // WHY members: no score to group — a page of a broad result is read in ~0.3 s at 200k products instead of
+            // seconds; counting this form is slow, so a caller that counts passes $result->exact().
+            $base->whereIn($idColumn, $result->members);
+            return;
+        }
         if (!$rank) {
             $base->whereIn($idColumn, $base->newQuery()->fromSub($result->subquery, self::ALIAS)->select(self::ALIAS . '.product_id'));
             return;

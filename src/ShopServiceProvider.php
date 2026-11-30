@@ -161,9 +161,13 @@ class ShopServiceProvider extends ServiceProvider
                 config(['gp247-config.admin.admin_log_livewire_except' => $logExcept]);
             }
             // The search index rebuild polls one slice per second (US-SADM-product-search-settings).
-            if (!in_array('tickSearchIndex', array_map('trim', explode(',', $logExcept)), true)) {
-                config(['gp247-config.admin.admin_log_livewire_except' => trim($logExcept . ',tickSearchIndex', ',')]);
+            // The product list counts a broad search's total once its page shows (US-SADM-product-list-find): a read.
+            foreach (['tickSearchIndex', 'countSearchTotal'] as $action) {
+                if (!in_array($action, array_map('trim', explode(',', $logExcept)), true)) {
+                    $logExcept = trim($logExcept . ',' . $action, ',');
+                }
             }
+            config(['gp247-config.admin.admin_log_livewire_except' => $logExcept]);
             // "Product search index not built" in System alerts and gp247:doctor (US-SADM-product-search-settings).
             if (class_exists(\GP247\Core\AdminShell\Support\AdminAlertRegistry::class) && function_exists('gp247_shop_installed') && gp247_shop_installed()) {
                 \GP247\Core\AdminShell\Support\AdminAlertRegistry::register(\GP247\Shop\Search\ProductSearchHealthCheck::class);

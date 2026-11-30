@@ -11,6 +11,7 @@ use GP247\Core\AdminShell\Infrastructure\HasMultilingualDescriptions;
 use GP247\Core\AdminShell\Infrastructure\ResourcePanel;
 use GP247\Core\Models\AdminLanguage;
 use GP247\Front\Admin\Livewire\Concerns\HasSeoPanel;
+use GP247\Shop\Admin\Livewire\Concerns\HasDeferredSearchTotal;
 use GP247\Shop\Admin\Livewire\Concerns\HasProductComposition;
 use GP247\Shop\Admin\Livewire\Concerns\HasProductImages;
 use GP247\Shop\Admin\Livewire\Concerns\HasProductPricing;
@@ -55,6 +56,7 @@ class ProductManager extends ResourcePanel
     use HasProductPricing;
     use HasProductTags;
     use HasSeoPanel;
+    use HasDeferredSearchTotal;
 
     protected ?string $permission = 'admin_product';
 
@@ -226,7 +228,7 @@ class ProductManager extends ResourcePanel
         $search = app(ProductSearch::class);
         $result = $search->search(ProductSearchQuery::make($keyword, $locale, $this->storeId() !== null ? (string) $this->storeId() : null, ProductSearchQuery::CONTEXT_ADMIN));
         if ($result->mode !== ProductSearchResult::MODE_LIKE) {
-            $search->constrain($query, $result, $query->getModel()->getQualifiedKeyName());
+            $this->constrainSearch($query, $search, $result);
 
             return;
         }
@@ -421,6 +423,19 @@ class ProductManager extends ResourcePanel
         );
 
         parent::save();
+        $this->forgetSearchTotal();
+    }
+
+    /**
+     * Delete a product; a counted search total no longer holds.
+     *
+     * @param int|string $id
+     * @return void
+     */
+    public function delete($id): void
+    {
+        parent::delete($id);
+        $this->forgetSearchTotal();
     }
 
     /**
@@ -557,6 +572,7 @@ class ProductManager extends ResourcePanel
             return;
         }
 
+        $this->forgetSearchTotal();
         $this->editRow((string) $copy->id);
         $this->showRecordPage((string) $copy->id);
         $this->notify('success', gp247_language_render('admin.product.duplicate_success'));
@@ -637,7 +653,7 @@ class ProductManager extends ResourcePanel
         // WHY: 1-1 ownership — a product has a single owning store (pinned to the
         // current admin store), so no multi-store picker context is injected.
         return view($this->panelView(), [
-            'rows' => $this->rows(),
+            'rows' => $this->listRows(),
             'duplicateOffered' => $this->duplicateOffered(),
         ])->layout('gp247-admin::layouts.admin', ['title' => $this->pageTitle()]);
     }

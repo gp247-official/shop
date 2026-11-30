@@ -47,7 +47,9 @@ class DatabaseDriver implements ProductSearchDriver
             $sets[] = $termIds;
         }
 
-        [$rare, $docIds] = $this->rareTerm($db, $query, $sets);
+        $counts = $this->postingCounts($db, $query, $sets);
+        $broad = $this->isBroad($query, $counts);
+        [$rare, $docIds] = $broad ? [null, []] : $this->rareTerm($db, $query, $sets, $counts);
         $branches = [];
         foreach ($sets as $i => $termIds) {
             $branch = $this->postings($db, $query, $termIds)->selectRaw('doc_id, MAX(weight) AS w');
@@ -75,7 +77,8 @@ class DatabaseDriver implements ProductSearchDriver
             ->join(GP247_DB_PREFIX . 'shop_search_doc as d', 'd.id', '=', 'm.doc_id')
             ->select(['d.product_id AS product_id', 'm.score AS score']);
 
-        return new ProductSearchResult(ProductSearchResult::MODE_SUBQUERY, [], $sub, null, 'database');
+        return new ProductSearchResult(ProductSearchResult::MODE_SUBQUERY, [], $sub, null, 'database', false, $broad,
+            $broad ? $this->members($db, $query, $sets) : null);
     }
 
     /**
@@ -119,23 +122,23 @@ class DatabaseDriver implements ProductSearchDriver
     }
 
     /**
-     * The rare term of a keyword and its documents, when it is worth restricting the other terms to them: a term with
-     * at most RARE_TERM_CAP postings while another term has more. When every term is that small the full query is
-     * already cheap, and restricting costs more than it saves.
+     * Posting count of each term, read up to a cap (one query), or [] when no decision needs it: a keyword of one word
+     * outside the admin.
      *
-     * @param Connection              $db
-     * @param ProductSearchQuery      $query
+     * @param Connection                  $db
+     * @param ProductSearchQuery          $query
      * @param array<int, array<int, int>> $sets Dictionary ids per query term.
-     * @return array{0: int|null, 1: array<int, int>} Index of the rare term in $sets (null: no restriction), its doc ids.
+     * @return array<int, int> Count per index of $sets; a count above the cap reads cap + 1.
      */
-    private function rareTerm(Connection $db, ProductSearchQuery $query, array $sets): array
+    private function postingCounts(Connection $db, ProductSearchQuery $query, array $sets): array
     {
-        $cap = (int) static::RARE_TERM_CAP;
-        if (count($sets) < 2 || $cap <= 0) {
-            return [null, []];
+        $rareCap = (int) static::RARE_TERM_CAP;
+        $limit = $query->context === ProductSearchQuery::CONTEXT_ADMIN ? $this->adminExactCountLimit() : 0;
+        $cap = max(count($sets) >= 2 ? $rareCap : 0, $limit);
+        if ($cap <= 0) {
+            return [];
         }
 
-        // One query: the posting count of each term, read up to cap + 1 index entries each.
         $counts = $db->query();
         foreach ($sets as $i => $termIds) {
             $capped = $db->query()->fromSub($this->postings($db, $query, $termIds)->selectRaw('1')->limit($cap + 1), 'c' . $i)
@@ -147,14 +150,75 @@ class DatabaseDriver implements ProductSearchDriver
         foreach (array_keys($sets) as $i) {
             $n[$i] = (int) ($row['n' . $i] ?? 0);
         }
-        $rare = array_search(min($n), $n, true);
-        if ($n[$rare] > $cap || max($n) <= $cap) {
+
+        return $n;
+    }
+
+    /**
+     * Admin only: every word has more postings than the exact-count limit, so counting the result exactly is slow.
+     *
+     * @param ProductSearchQuery $query
+     * @param array<int, int>    $counts
+     * @return bool
+     */
+    private function isBroad(ProductSearchQuery $query, array $counts): bool
+    {
+        $limit = $query->context === ProductSearchQuery::CONTEXT_ADMIN ? $this->adminExactCountLimit() : 0;
+
+        return $limit > 0 && $counts !== [] && min($counts) > $limit;
+    }
+
+    /**
+     * @return int Postings above which an admin search counts its total afterwards (0: always at once).
+     */
+    private function adminExactCountLimit(): int
+    {
+        return max(0, (int) config('gp247-config.shop.search_admin_exact_count_limit', 50000));
+    }
+
+    /**
+     * The rare term of a keyword and its documents, when it is worth restricting the other terms to them: a term with
+     * at most RARE_TERM_CAP postings while another term has more. When every term is that small the full query is
+     * already cheap, and restricting costs more than it saves.
+     *
+     * @param Connection                  $db
+     * @param ProductSearchQuery          $query
+     * @param array<int, array<int, int>> $sets   Dictionary ids per query term.
+     * @param array<int, int>             $counts Posting counts from postingCounts().
+     * @return array{0: int|null, 1: array<int, int>} Index of the rare term in $sets (null: no restriction), its doc ids.
+     */
+    private function rareTerm(Connection $db, ProductSearchQuery $query, array $sets, array $counts): array
+    {
+        $cap = (int) static::RARE_TERM_CAP;
+        if (count($sets) < 2 || $cap <= 0 || $counts === []) {
+            return [null, []];
+        }
+        $rare = array_search(min($counts), $counts, true);
+        if ($counts[$rare] > $cap || max($counts) <= $cap) {
             return [null, []];
         }
 
         $docIds = $this->postings($db, $query, $sets[$rare])->distinct()->pluck('doc_id')->map(fn ($id) => (int) $id)->all();
 
         return [$rare, $docIds];
+    }
+
+    /**
+     * Product ids matching every term, without score: one semi-join per term on the document table.
+     *
+     * @param Connection                  $db
+     * @param ProductSearchQuery          $query
+     * @param array<int, array<int, int>> $sets
+     * @return Builder
+     */
+    private function members(Connection $db, ProductSearchQuery $query, array $sets): Builder
+    {
+        $members = $db->table(GP247_DB_PREFIX . 'shop_search_doc')->select('product_id');
+        foreach ($sets as $termIds) {
+            $members->whereIn('id', $this->postings($db, $query, $termIds)->select('doc_id'));
+        }
+
+        return $members;
     }
 
     /**

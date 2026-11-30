@@ -47,6 +47,10 @@ return [
         // Most relevant products a storefront keyword search considers when the shopper picked no sort and no filter,
         // on a single-store site: ranking a common word over the whole catalog is what costs (ADR product-search-db-index #8).
         'search_relevance_window' => 1000,
+        // Admin product list: when every word of the keyword has more index entries than this, the list shows its page
+        // first and counts the total afterwards (an exact count of a very broad match is slow on a large catalog).
+        // 0 always counts at once.
+        'search_admin_exact_count_limit' => 50000,
         // Seconds an external search driver may take; slower answers are ignored and the database index answers.
         'search_driver_timeout' => 2.0,
 

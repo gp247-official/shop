@@ -29,6 +29,8 @@ final class ProductSearchResult
      * @param int|null           $total    Total for reference (null when unknown).
      * @param string             $driver   Key of the driver that answered.
      * @param bool               $degraded Whether the chosen driver could not answer and another one did.
+     * @param bool               $broad    Admin: every word is very common — an exact count is slow (count it after showing the page).
+     * @param Builder|null       $members  Rows (product_id) without score, for filtering a broad result without ranking it.
      */
     public function __construct(
         public readonly string $mode,
@@ -37,6 +39,8 @@ final class ProductSearchResult
         public readonly ?int $total = null,
         public readonly string $driver = 'database',
         public readonly bool $degraded = false,
+        public readonly bool $broad = false,
+        public readonly ?Builder $members = null,
     ) {
     }
 
@@ -67,6 +71,16 @@ final class ProductSearchResult
      */
     public function asDegraded(): self
     {
-        return new self($this->mode, $this->ids, $this->subquery, $this->total, $this->driver, true);
+        return new self($this->mode, $this->ids, $this->subquery, $this->total, $this->driver, true, $this->broad, $this->members);
+    }
+
+    /**
+     * Same answer without the broad marker: filtering then uses the scored rows, which a total can be counted on.
+     *
+     * @return self
+     */
+    public function exact(): self
+    {
+        return new self($this->mode, $this->ids, $this->subquery, $this->total, $this->driver, $this->degraded);
     }
 }

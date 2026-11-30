@@ -13,6 +13,8 @@ use GP247\Shop\Tests\Feature\ShopAdmin\Support\MakesShopProducts;
 use GP247\Shop\Tests\TestCase;
 use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
 use GP247\Shop\Search\ProductSearch;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 
 /**
  * Finding a product on the admin product LIST: the search box also matches the
@@ -179,5 +181,73 @@ class ProductListFindTest extends TestCase
             // Typed in lower case: the box echoes the keyword, the list shows the SKU as stored.
             ->set('keyword', strtolower('ZZ-NOLANG-' . $code))
             ->assertSee('ZZ-NOLANG-' . $code);
+    }
+
+    /**
+     * Three products sharing one search word, the index built, and a limit of 2 postings so that word is "broad".
+     *
+     * @return string The shared word.
+     */
+    private function broadCatalog(): string
+    {
+        $word = strtolower(substr(uniqid(), -6)) . 'k';
+        foreach (['A', 'B', 'C'] as $n) {
+            $product = $this->makeProduct("ZZ Lamp {$word}", ['sku' => "ZZ-BROAD-{$word}-{$n}"]);
+            ProductSearch::touch([$product->id]);
+        }
+        $this->searchIndexReady();
+        config(['gp247-config.shop.search_admin_exact_count_limit' => 2]);
+        app()->setLocale('en');
+
+        return $word;
+    }
+
+    public function test_a_very_broad_search_shows_the_rows_first_and_the_total_once_counted(): void
+    {
+        $word = $this->broadCatalog();
+
+        $list = Livewire::test(ProductManager::class)->set('perPage', 2)->set('keyword', $word);
+        $rows = $list->viewData('rows');
+        $this->assertNotInstanceOf(LengthAwarePaginator::class, $rows, 'no total before counting');
+        $this->assertCount(2, $rows->items());
+        $list->assertSeeHtml('data-testid="admin-pagination-counting"')
+            ->assertSeeHtml('wire:init="countSearchTotal"');
+
+        $list->call('countSearchTotal');
+        $rows = $list->viewData('rows');
+        $this->assertInstanceOf(LengthAwarePaginator::class, $rows);
+        $this->assertSame(3, $rows->total());
+        $list->assertDontSeeHtml('data-testid="admin-pagination-counting"');
+    }
+
+    public function test_turning_the_page_keeps_the_total_and_a_new_keyword_counts_again(): void
+    {
+        $word = $this->broadCatalog();
+
+        $list = Livewire::test(ProductManager::class)->set('perPage', 2)->set('keyword', $word)->call('countSearchTotal');
+        $list->call('nextPage');
+        $rows = $list->viewData('rows');
+        $this->assertInstanceOf(LengthAwarePaginator::class, $rows, 'the page turn keeps the counted total');
+        $this->assertSame(3, $rows->total());
+        $this->assertCount(1, $rows->items());
+
+        $list->set('keyword', 'lamp ' . $word);
+        $this->assertNotInstanceOf(LengthAwarePaginator::class, $list->viewData('rows'), 'another keyword is counted again');
+    }
+
+    public function test_a_search_below_the_limit_shows_its_total_at_once(): void
+    {
+        $word = $this->broadCatalog();
+        config(['gp247-config.shop.search_admin_exact_count_limit' => 50000]);
+
+        $rows = Livewire::test(ProductManager::class)->set('perPage', 2)->set('keyword', $word)->viewData('rows');
+        $this->assertInstanceOf(LengthAwarePaginator::class, $rows);
+        $this->assertSame(3, $rows->total());
+    }
+
+    public function test_the_counted_total_cannot_be_set_by_the_browser(): void
+    {
+        $this->expectException(CannotUpdateLockedPropertyException::class);
+        Livewire::test(ProductManager::class)->set('searchTotal', 999);
     }
 }
