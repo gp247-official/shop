@@ -42,6 +42,21 @@ class ProductSearchTokenizerTest extends TestCase
         $this->assertSame(['電気', '気ケ', 'ケト', 'トル'], Tokenizer::queryTerms('電気ケトル'));
     }
 
+    public function test_kana_is_folded_to_full_width_katakana(): void
+    {
+        // Half-width katakana, a detached voiced mark and hiragana all reach the same terms as full-width katakana.
+        $this->assertSame(Tokenizer::terms('ケトル'), Tokenizer::terms('ｹﾄﾙ'));
+        $this->assertSame(Tokenizer::terms('ケトル'), Tokenizer::terms('けとる'));
+        $this->assertSame(Tokenizer::terms('デンキ'), Tokenizer::terms('ﾃﾞﾝｷ'));
+        $this->assertSame(Tokenizer::queryTerms('パン'), Tokenizer::queryTerms('ﾊﾟﾝ'));
+        $this->assertSame(['ステ', 'テン', 'ンレ', 'レス'], Tokenizer::queryTerms('ｽﾃﾝﾚｽ'));
+
+        // Han, Latin and Vietnamese are left as they were; folding twice changes nothing.
+        $this->assertSame(['緑茶', '緑', '茶'], Tokenizer::terms('緑茶'));
+        $this->assertSame(['am', 'dun', 'nuoc'], Tokenizer::terms('Ấm đun nước'));
+        $this->assertSame(Tokenizer::normalize('ケトル'), Tokenizer::normalize(Tokenizer::normalize('ｹﾄﾙ')));
+    }
+
     public function test_terms_are_cut_to_64_characters_and_deduplicated(): void
     {
         $terms = Tokenizer::terms(str_repeat('a', 80) . ' x x');

@@ -84,6 +84,31 @@ class ProductSearchIndexTest extends TestCase
         $this->assertNotContains((string) $product->id, $this->storefrontSearch("炊飯 {$code}", 'ja'));
     }
 
+    public function test_half_width_katakana_and_full_width_katakana_find_each_other(): void
+    {
+        $code = $this->searchCode();
+        $halfWidth = $this->makeSearchProduct(['ja' => "ｽﾃﾝﾚｽｹﾄﾙ {$code}"]);
+        $fullWidth = $this->makeSearchProduct(['ja' => "電気ケトル {$code}"]);
+        $voiced = $this->makeSearchProduct(['ja' => "ﾃﾞﾝｷﾎﾟｯﾄ {$code}"]);
+        $this->searchIndexReady();
+
+        $this->assertContains((string) $halfWidth->id, $this->storefrontSearch("ケトル {$code}", 'ja'));
+        $this->assertContains((string) $fullWidth->id, $this->storefrontSearch("ｹﾄﾙ {$code}", 'ja'));
+        $this->assertContains((string) $voiced->id, $this->storefrontSearch("デンキポット {$code}", 'ja'));
+    }
+
+    public function test_hiragana_finds_katakana_and_back(): void
+    {
+        $code = $this->searchCode();
+        $katakana = $this->makeSearchProduct(['ja' => "ケトル {$code}"]);
+        $hiragana = $this->makeSearchProduct(['ja' => "おちゃわん {$code}"]);
+        $this->searchIndexReady();
+
+        $this->assertContains((string) $katakana->id, $this->storefrontSearch("けとる {$code}", 'ja'));
+        $this->assertContains((string) $hiragana->id, $this->storefrontSearch("オチャワン {$code}", 'ja'));
+        $this->assertNotContains((string) $hiragana->id, $this->storefrontSearch("けとる {$code}", 'ja'));
+    }
+
     public function test_one_cjk_character_finds_every_product_containing_it(): void
     {
         $code = $this->searchCode();

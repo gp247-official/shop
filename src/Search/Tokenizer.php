@@ -6,7 +6,8 @@ namespace GP247\Shop\Search;
  * Normalises text into search terms — the same way for product texts at index time and for the shopper's keyword at
  * search time, so the two always meet.
  *
- * Steps: full-width ASCII to half-width and odd spaces to a space; lower case; accents removed from Latin letters only
+ * Steps: full-width ASCII to half-width and odd spaces to a space; kana to full-width katakana (half-width katakana and
+ * hiragana alike); lower case; accents removed from Latin letters only
  * (`đ` → `d`); every character that is not a letter or a digit separates words; a run of CJK characters becomes the
  * pairs of neighbouring characters (bigrams) — and, on the index side only, each character too, so a one-character keyword
  * finds every product containing it; each term is cut to 64 characters.
@@ -105,7 +106,7 @@ final class Tokenizer
     }
 
     /**
-     * Normalise a text: width, case, Latin accents, spaces.
+     * Normalise a text: width, kana, case, Latin accents, spaces.
      *
      * @param string $text
      * @return string
@@ -115,6 +116,10 @@ final class Tokenizer
         // Full-width ASCII (U+FF01–U+FF5E) to half-width; ideographic space and NBSP to a plain space.
         $text = (string) preg_replace_callback('/[\x{FF01}-\x{FF5E}]/u', fn ($m) => mb_chr(mb_ord($m[0]) - 0xFEE0), $text);
         $text = str_replace(["\u{3000}", "\u{00A0}"], ' ', $text);
+        // WHY: shoppers and imported data write the same Japanese word as half-width katakana (old POS / spreadsheets) or in
+        // hiragana; folding both to full-width katakana (detached voiced marks joined) makes them meet. Terms only — names shown
+        // to shoppers are unchanged.
+        $text = mb_convert_kana($text, 'KVC', 'UTF-8');
 
         $text = strtr(mb_strtolower($text), self::foldMap());
 
