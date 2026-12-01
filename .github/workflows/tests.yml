@@ -70,7 +70,7 @@ jobs:
         working-directory: app
         run: |
           composer config repositories.package '{"type": "path", "url": "../package", "options": {"symlink": false}}'
-          composer require "gp247/core:^3.18" "gp247/front:^3.14" "gp247/shop:*@dev" --no-interaction --no-progress --with-all-dependencies
+          composer require "gp247/core:^3.21" "gp247/front:^3.14" "gp247/shop:*@dev" --no-interaction --no-progress --with-all-dependencies
 
       # The manual steps of the installation guides: front and shop register no
       # auto-discovered provider, and the front routes replace the application's web routes.
