@@ -234,6 +234,34 @@ class ApiWebhookDeliveryTest extends TestCase
         $this->assertSame(AdminApiWebhookDelivery::DELIVERED, $this->deliveriesOf($webhook)->sole()->status);
     }
 
+    /**
+     * Two requests at once: one rebuilds the marker from what it read before the other created a
+     * delivery, and writes "nothing pending" over the new delivery's marker. The delivery is
+     * still sent within ten minutes.
+     */
+    public function test_a_delivery_queued_while_another_request_rebuilds_the_marker_is_sent_within_ten_minutes(): void
+    {
+        $webhook = $this->makeWebhook();
+        Http::fake(['erp.example.com/*' => Http::response('', 200)]);
+        Carbon::setTestNow(Carbon::parse('2026-12-01 08:00:00'));
+        ApiEvents::record('zztest.changed', 'ZZ-HOOK-14', '1', ['status' => 1]);
+        $this->assertGreaterThan(0, (int) cache()->get(WebhookDispatcher::DUE_KEY));
+
+        // WHY: the other request's late write — it saw no active webhook, so it found nothing pending.
+        cache()->forever(WebhookDispatcher::WEBHOOKS_KEY, []);
+        $refreshDue = new \ReflectionMethod(WebhookDispatcher::class, 'refreshDue');
+        $refreshDue->invoke(null);
+        WebhookDispatcher::forgetWebhooks();
+        $this->assertSame(0, cache()->get(WebhookDispatcher::DUE_KEY), 'the new delivery is hidden');
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 08:10:01'));
+        $this->app->forgetInstance('gp247.webhook_run_scheduled');
+        $this->withoutDefer();
+        WebhookDispatcher::kickIfDue();
+
+        $this->assertSame(AdminApiWebhookDelivery::DELIVERED, $this->deliveriesOf($webhook)->sole()->status);
+    }
+
     public function test_a_new_delivery_after_a_quiet_period_makes_the_marker_due_again(): void
     {
         $this->makeWebhook();
