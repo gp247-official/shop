@@ -60,6 +60,20 @@ trait ProductSearchFixtures
     }
 
     /**
+     * Make sure the catalog holds at least this many products, so a test that rebuilds in slices does not depend on the
+     * products a test database happens to have (a fresh installation has none).
+     *
+     * @param int $count
+     * @return void
+     */
+    protected function atLeastProducts(int $count): void
+    {
+        for ($i = ShopProduct::count(); $i < $count; $i++) {
+            $this->makeSearchProduct(['en' => 'Catalog filler ' . $this->searchCode()]);
+        }
+    }
+
+    /**
      * Mark the index ready and write every pending update, as the end of the request would.
      *
      * @return void

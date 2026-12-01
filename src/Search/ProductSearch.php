@@ -5,6 +5,7 @@ namespace GP247\Shop\Search;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Single entry point of product search for every surface (storefront, admin list, REST API v2, MCP): picks the
@@ -95,7 +96,8 @@ class ProductSearch
      * @param int                 $size   Most products kept (>= 1).
      * @param callable|null       $keep   fn(array $ids): array — the ids the caller lists; when more than half of the best `$size`
      *                                    are hidden, WINDOW_READ_AHEAD × `$size` ids are read so hidden products do not take places.
-     * @return ProductSearchResult MODE_IDS (best first) for a `database` subquery answer.
+     * @return ProductSearchResult MODE_IDS (best first; equal scores by the shop's own order: `sort`, then newest) for a
+     *                             `database` subquery answer.
      *
      * @aidlc-story US-storefront-product-search-index
      */
@@ -105,9 +107,19 @@ class ProductSearch
             return $result;
         }
         $size = max(1, $size);
-        $top = fn (int $limit): array => $result->subquery->newQuery()->fromSub($result->subquery, 's')
-            ->orderByDesc('s.score')->orderBy('s.product_id')->limit($limit)
-            ->pluck('s.product_id')->map(fn ($id) => (string) $id)->all();
+        $scores = [];
+        $top = function (int $limit) use ($result, &$scores): array {
+            $rows = $result->subquery->newQuery()->fromSub($result->subquery, 's')
+                ->orderByDesc('s.score')->orderBy('s.product_id')->limit($limit)
+                ->get(['s.product_id', 's.score']);
+            $ids = [];
+            foreach ($rows as $row) {
+                $ids[] = $id = (string) $row->product_id;
+                $scores[$id] = (float) $row->score;
+            }
+
+            return $ids;
+        };
         $ids = $top($size);
         if ($keep !== null && $ids !== []) {
             $kept = $this->keepListed($ids, $keep);
@@ -118,7 +130,39 @@ class ProductSearch
             $ids = array_slice($kept, 0, $size);
         }
 
-        return new ProductSearchResult(ProductSearchResult::MODE_IDS, $ids, null, count($ids), $result->driver, $result->degraded);
+        return new ProductSearchResult(ProductSearchResult::MODE_IDS, $this->breakTies($ids, $scores), null, count($ids), $result->driver, $result->degraded);
+    }
+
+    /**
+     * Order products of equal score the way the storefront orders a list with no sort chosen — admin `sort` ascending, then
+     * newest — as the path without a window does (score first, then the main query's own order).
+     *
+     * WHY a separate primary key lookup: choosing the window by `sort` would join the product table into the ranking query
+     * (the cost the window removes); ordering the at most `$size` ids already chosen reads that many rows by key. A tie that
+     * straddles the last place is still cut by product id.
+     *
+     * @param array<int, string>   $ids    Window ids, best first.
+     * @param array<string, float> $scores Score of each id.
+     * @return array<int, string>
+     *
+     * @aidlc-story US-storefront-product-search-index
+     */
+    private function breakTies(array $ids, array $scores): array
+    {
+        if (count($ids) < 2 || count(array_unique(array_intersect_key($scores, array_flip($ids)))) === count($ids)) {
+            return $ids;
+        }
+        $rows = DB::connection(GP247_DB_CONNECTION)->table(IndexState::table('shop_product'))
+            ->whereIn('id', $ids)->get(['id', 'sort', 'created_at'])->keyBy(fn ($row) => (string) $row->id);
+        $position = array_flip($ids);
+        usort($ids, function (string $a, string $b) use ($scores, $rows, $position): int {
+            return ($scores[$b] ?? 0) <=> ($scores[$a] ?? 0)
+                ?: (int) ($rows[$a]->sort ?? 0) <=> (int) ($rows[$b]->sort ?? 0)
+                ?: (string) ($rows[$b]->created_at ?? '') <=> (string) ($rows[$a]->created_at ?? '')
+                ?: $position[$a] <=> $position[$b];
+        });
+
+        return $ids;
     }
 
     /**

@@ -198,6 +198,27 @@ class ProductSearchIndexTest extends TestCase
         $this->assertSame(2, $page->total());
     }
 
+    public function test_equal_relevance_in_the_window_follows_admin_sort_then_newest(): void
+    {
+        $code = $this->searchCode();
+        $ids = [];
+        foreach (['one', 'two', 'three'] as $word) {
+            $ids[] = (string) $this->makeSearchProduct(['en' => "Mug {$code} {$word}"])->id;
+        }
+        // WHY roles by id order: the window used to break ties by product id; giving the lowest id the "older" role
+        // makes the expected order differ from the id order whatever ids were generated.
+        sort($ids, SORT_STRING);
+        [$older, $pinned, $newer] = $ids;
+        $table = (new ShopProduct)->getTable();
+        $products = \Illuminate\Support\Facades\DB::connection(GP247_DB_CONNECTION)->table($table);
+        (clone $products)->where('id', $older)->update(['sort' => 0, 'created_at' => now()->subDays(2)]);
+        (clone $products)->where('id', $newer)->update(['sort' => 0, 'created_at' => now()->subDay()]);
+        (clone $products)->where('id', $pinned)->update(['sort' => -1, 'created_at' => now()->subDays(3)]);
+        $this->searchIndexReady();
+
+        $this->assertSame([$pinned, $newer, $older], $this->storefrontSearch("mug {$code}"));
+    }
+
     public function test_a_brand_filter_or_a_chosen_sort_still_lists_every_match(): void
     {
         config(['gp247-config.shop.search_relevance_window' => 1]);

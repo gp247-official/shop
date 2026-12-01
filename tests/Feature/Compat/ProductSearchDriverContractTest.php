@@ -235,6 +235,7 @@ class ProductSearchDriverContractTest extends TestCase
 
     public function test_a_rebuild_aware_driver_is_told_when_a_full_rebuild_starts_and_finishes(): void
     {
+        $this->atLeastProducts(1);
         IndexState::setDriver('fake-aware');
 
         $this->assertSame(0, Artisan::call('gp247:shop-search-index', ['--chunk' => 50]));

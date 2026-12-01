@@ -55,6 +55,7 @@ class ShopSearchIndexCommandTest extends TestCase
 
     public function test_an_interrupted_rebuild_resumes_from_its_cursor(): void
     {
+        $this->atLeastProducts(6);
         $indexer = app(SearchIndexer::class);
         $indexer->start();
         $first = $indexer->rebuildSlice(5, 0.0);

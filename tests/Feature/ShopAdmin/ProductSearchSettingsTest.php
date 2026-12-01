@@ -76,8 +76,15 @@ class ProductSearchSettingsTest extends TestCase
 
     public function test_a_closed_tab_resumes_the_build_where_it_stopped(): void
     {
+        $this->atLeastProducts(6);
         $this->searchIndexEmpty();
-        Livewire::test(ProductSearchSettings::class)->call('rebuild')->call('tickSearchIndex');
+        Livewire::test(ProductSearchSettings::class)->call('rebuild');
+        // WHY a small slice: the tab indexes SLICE (500) products per poll — a catalog smaller than that would be finished
+        // by the first poll and leave nothing to resume.
+        $indexer = app(\GP247\Shop\Search\SearchIndexer::class);
+        $indexer->start();
+        $this->assertFalse($indexer->rebuildSlice(5)['finished']);
+        $indexer->release();
         $cursor = IndexState::cursor();
 
         Livewire::test(ProductSearchSettings::class)->assertSet('building', true)->call('tickSearchIndex');
@@ -248,6 +255,7 @@ class ProductSearchSettingsTest extends TestCase
             (array) config('gp247-config.shop.search_drivers', []),
             [['key' => 'fake-aware', 'label' => 'Fake rebuild-aware engine', 'class' => FakeRebuildAwareSearchDriver::class]],
         )]);
+        $this->atLeastProducts(6);
         $this->searchIndexReady();
         IndexState::setDriver('fake-aware');
         // A first tab started the rebuild and indexed a few products, then was closed.
