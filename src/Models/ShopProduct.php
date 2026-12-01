@@ -16,8 +16,11 @@ use Illuminate\Database\Eloquent\Model;
 
 class ShopProduct extends Model
 {
-    use \GP247\Core\Models\ModelTrait;
+    use \GP247\Core\Models\ModelTrait {
+        getData as private listData;
+    }
     use \GP247\Core\Models\UuidTrait;
+    use \GP247\Shop\Models\Concerns\ListsCatalogPerRequest;
 
     public $table = GP247_DB_PREFIX.'shop_product';
     protected $guarded = [];
@@ -323,6 +326,34 @@ class ShopProduct extends Model
                 'kind' => $this->kind,
             ]
         )->render();
+    }
+
+    /**
+     * Get the list, and remember its products for the product cards of the same page.
+     *
+     * WHY: each product card is a Livewire component that used to load its product again
+     * (getDetail(): product, texts, images, promotion, store — 4 to 5 queries per card). The
+     * list already holds those rows; the cards of the same request reuse them. A paginated list
+     * counts its total once per request (the page and its filter component build the same list).
+     *
+     * @param array $action See ModelTrait::getData().
+     * @return mixed
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-catalog-listing-scales
+     * @aidlc-adr storefront_catalog-listing-query
+     */
+    public function getData(array $action = [])
+    {
+        if (!empty($action['query'])) {
+            return $this->listData($action);
+        }
+        $data = $this->gp247_paginate
+            ? $this->paginateCountedOnce($this->buildQuery(), (int) ($this->gp247_limit ?: 20))
+            : $this->listData($action);
+        $this->rememberListed($data, $this->gp247_paginate || $this->gp247_limit);
+
+        return $data;
     }
 
     /**
@@ -1244,15 +1275,22 @@ class ShopProduct extends Model
         $tableStore = (new AdminStore)->getTable();
         $storeId = $this->gp247_store_info_id ? $this->gp247_store_info_id : config('app.storeId');
 
-        // Start with a subquery to get unique product IDs first
-        $subQuery = $this->select($this->getTable().'.id');
+        $table = $this->getTable();
+        // WHY no sub-query: gathering the ids in a DISTINCT sub-query and sorting outside it made
+        // the database build a temporary table and sort the whole catalog on every list (seconds
+        // on a large shop). Conditions sit on the main query; filters that match several rows per
+        // product (store, categories, promotions, tags) use EXISTS, so no row is repeated and the
+        // sort can follow an index and stop at the page size (ADR storefront_catalog-listing-query).
+        $query = $this->newQuery();
 
-        // Apply store filters in subquery
+        // Apply store filters
         if (gp247_store_check_multi_partner_installed() ||  gp247_store_check_multi_store_installed()) {
-            // WHY: 1-1 ownership — join admin_store on the product's own store_id
-            // column and require the owning store to be active.
-            $subQuery = $subQuery->join($tableStore, $tableStore . '.id', $this->getTable() . '.store_id');
-            $subQuery = $subQuery->where($tableStore . '.status', '1');
+            // WHY: 1-1 ownership — the product's own store_id; the owning store must be active.
+            $query = $query->whereExists(function ($exists) use ($tableStore, $table) {
+                $exists->selectRaw('1')->from($tableStore)
+                    ->whereColumn($tableStore . '.id', $table . '.store_id')
+                    ->where($tableStore . '.status', '1');
+            });
 
             if (gp247_store_check_multi_store_installed()
                 // Multi store
@@ -1263,70 +1301,83 @@ class ShopProduct extends Model
                     )
             ) {
                 //store of vendor
-                $subQuery = $subQuery->where($this->getTable() . '.store_id', $storeId);
+                $query = $query->where($table . '.store_id', $storeId);
             }
 
             if (count($this->gp247_category_vendor) && gp247_store_check_multi_partner_installed()) {
                 $tablePTC = $this->vendorProductCategoryTable();
                 if ($tablePTC !== null) {
-                    $subQuery = $subQuery->leftJoin($tablePTC, $tablePTC . '.product_id', $this->getTable() . '.id');
-                    $subQuery = $subQuery->whereIn($tablePTC . '.vendor_category_id', $this->gp247_category_vendor);
+                    $vendorCategories = $this->gp247_category_vendor;
+                    $query = $query->whereExists(function ($exists) use ($tablePTC, $table, $vendorCategories) {
+                        $exists->selectRaw('1')->from($tablePTC)
+                            ->whereColumn($tablePTC . '.product_id', $table . '.id')
+                            ->whereIn($tablePTC . '.vendor_category_id', $vendorCategories);
+                    });
                 }
             }
         }
 
-        // Apply category filters in subquery
+        // Apply category filters
         if (count($this->gp247_category)) {
             $tablePTC = (new ShopProductCategory)->getTable();
-            $subQuery = $subQuery->leftJoin($tablePTC, $tablePTC . '.product_id', $this->getTable() . '.id');
-            $subQuery = $subQuery->whereIn($tablePTC . '.category_id', $this->gp247_category);
+            $categories = $this->gp247_category;
+            $query = $query->whereExists(function ($exists) use ($tablePTC, $table, $categories) {
+                $exists->selectRaw('1')->from($tablePTC)
+                    ->whereColumn($tablePTC . '.product_id', $table . '.id')
+                    ->whereIn($tablePTC . '.category_id', $categories);
+            });
         }
 
-        // Apply promotion filters in subquery
+        // Apply promotion filters
         if ($this->gp247_promotion == 1) {
             $tablePromotion = (new ShopProductPromotion)->getTable();
-            $subQuery = $subQuery->join($tablePromotion, $this->getTable() . '.id', '=', $tablePromotion . '.product_id')
-                ->where($tablePromotion . '.status_promotion', 1)
-                ->where(function ($query) use ($tablePromotion) {
-                    $query->where($tablePromotion . '.date_end', '>=', date("Y-m-d"))
-                        ->orWhereNull($tablePromotion . '.date_end');
-                })
-                ->where(function ($query) use ($tablePromotion) {
-                    $query->where($tablePromotion . '.date_start', '<=', date("Y-m-d H:i:s"))
-                        ->orWhereNull($tablePromotion . '.date_start');
-                });
+            $query = $query->whereExists(function ($exists) use ($tablePromotion, $table) {
+                $exists->selectRaw('1')->from($tablePromotion)
+                    ->whereColumn($tablePromotion . '.product_id', $table . '.id')
+                    ->where($tablePromotion . '.status_promotion', 1)
+                    ->where(function ($query) use ($tablePromotion) {
+                        $query->where($tablePromotion . '.date_end', '>=', date("Y-m-d"))
+                            ->orWhereNull($tablePromotion . '.date_end');
+                    })
+                    ->where(function ($query) use ($tablePromotion) {
+                        $query->where($tablePromotion . '.date_start', '<=', date("Y-m-d H:i:s"))
+                            ->orWhereNull($tablePromotion . '.date_start');
+                    });
+            });
         }
 
-        // Apply other filters in subquery
+        // Apply other filters
         if (count($this->gp247_array_ID)) {
-            $subQuery = $subQuery->whereIn($this->getTable().'.id', $this->gp247_array_ID);
+            $query = $query->whereIn($table.'.id', $this->gp247_array_ID);
         }
 
-        $subQuery = $subQuery->where($this->getTable().'.status', 1);
-        $subQuery = $subQuery->where($this->getTable().'.approve', 1);
+        $query = $query->where($table.'.status', 1);
+        $query = $query->where($table.'.approve', 1);
 
         if ($this->gp247_kind !== []) {
-            $subQuery = $subQuery->whereIn($this->getTable().'.kind', $this->gp247_kind);
+            $query = $query->whereIn($table.'.kind', $this->gp247_kind);
         }
 
         //Filter with delivery type (formerly the "tag" column, renamed to product_type)
         if ($this->gp247_tag !== 'all') {
-            $subQuery = $subQuery->where($this->getTable().'.product_type', $this->gp247_tag);
+            $query = $query->where($table.'.product_type', $this->gp247_tag);
         }
-        //Filter with keyword tag (US-LW-product-tag-filter): join pivot + tag, active tags only.
-        // The subquery is de-duplicated by product id below, so the join fan-out is harmless.
+        //Filter with keyword tag (US-LW-product-tag-filter): active tags only.
         if (!empty($this->gp247_tag_keyword)) {
             $tablePivot = GP247_DB_PREFIX.'shop_product_tag_pivot';
             $tableTag = (new ShopProductTag)->getTable();
-            $subQuery = $subQuery
-                ->join($tablePivot, $tablePivot.'.product_id', $this->getTable().'.id')
-                ->join($tableTag, $tableTag.'.id', $tablePivot.'.tag_id')
-                ->where($tableTag.'.alias', $this->gp247_tag_keyword)
-                ->where($tableTag.'.status', 1);
+            $tagAlias = $this->gp247_tag_keyword;
+            $query = $query->whereExists(function ($exists) use ($tablePivot, $tableTag, $table, $tagAlias) {
+                $exists->selectRaw('1')->from($tablePivot)
+                    ->join($tableTag, $tableTag.'.id', $tablePivot.'.tag_id')
+                    ->whereColumn($tablePivot.'.product_id', $table.'.id')
+                    ->where($tableTag.'.alias', $tagAlias)
+                    ->where($tableTag.'.status', 1);
+            });
         }
         //Filter with brand
         if (count($this->gp247_brand)) {
-            $subQuery = $subQuery->whereIn($this->getTable().'.brand_id', $this->gp247_brand);
+            $query = $query->whereIn($table.'.brand_id', $this->gp247_brand);
         }
         //Filter with range price
         if ($this->gp247_range_price) {
@@ -1334,24 +1385,18 @@ class ShopProduct extends Model
             $rangePrice['min'] = $price[0] ?? 0;
             $rangePrice['max'] = $price[1] ?? 0;
             if ($rangePrice['max']) {
-                $subQuery = $subQuery->whereBetween($this->getTable().'.price', $rangePrice);
+                $query = $query->whereBetween($table.'.price', $rangePrice);
             }
         }
         //Filter with supplier
         if (count($this->gp247_supplier)) {
-            $subQuery = $subQuery->whereIn($this->getTable().'.supplier_id', $this->gp247_supplier);
+            $query = $query->whereIn($table.'.supplier_id', $this->gp247_supplier);
         }
 
         //Hidden product out of stock
         if (empty(gp247_config('product_display_out_of_stock', $storeId)) && !empty(gp247_config('product_stock', $storeId))) {
-            $subQuery = $subQuery->where($this->getTable().'.stock', '>', 0);
+            $query = $query->where($table.'.stock', '>', 0);
         }
-
-        // Get unique product IDs
-        $subQuery = $subQuery->distinct($this->getTable().'.id');
-
-        // Now build the main query with the filtered product IDs
-        $query = $this->whereIn($this->getTable().'.id', $subQuery);
         
         //Select field - remove store_id from select to prevent duplicates
         $dataSelect = $this->getTable().'.*, '.$tableDescription.'.name, '.$tableDescription.'.keyword, '.$tableDescription.'.description';
@@ -1373,7 +1418,7 @@ class ShopProduct extends Model
             //description
             $query = $query
                 //join description
-                ->leftJoin($tableDescription, $tableDescription . '.product_id', $this->getTable() . '.id')
+                ->leftJoin($search === null ? $this->textJoinTable($tableDescription) : $tableDescription, $tableDescription . '.product_id', $this->getTable() . '.id')
                 ->where($tableDescription . '.lang', gp247_get_locale());
 
             $query = $query->selectRaw($dataSelect);

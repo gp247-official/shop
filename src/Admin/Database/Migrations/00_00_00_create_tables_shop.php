@@ -311,6 +311,10 @@ return new class extends Migration
                 // Store ownership: each product belongs to exactly one store (1-1).
                 $table->uuid('store_id')->default(1)->index();
                 $table->timestamps();
+                // Storefront lists filter and order by these, then stop at the page size
+                // (same indexes as upgrade/2026_12_01_215929_index_shop_product_listing.php).
+                $table->rawIndex('status, approve, created_at DESC, sort', GP247_DB_PREFIX . 'shop_product_listing_new_index');
+                $table->rawIndex('status, approve, sort, created_at DESC', GP247_DB_PREFIX . 'shop_product_listing_sort_index');
             }
         );
 

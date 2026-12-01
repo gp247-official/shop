@@ -153,7 +153,9 @@ class ProductCard extends BaseFrontComponent
     protected function viewData(): array
     {
         return [
-            'product' => (new ShopProduct())->getDetail($this->productId, null, config('app.storeId')),
+            // WHY: a card on a listed page reuses the listed row (no reload); otherwise load it.
+            'product' => ShopProduct::listedInRequest($this->productId)
+                ?? (new ShopProduct())->getDetail($this->productId, null, config('app.storeId')),
             'inWishlist' => $this->isInCartInstance('wishlist'),
             'inCompare' => $this->isInCartInstance('compare'),
         ];

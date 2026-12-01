@@ -67,8 +67,10 @@ class DataShopDefaultSeeder extends Seeder
             // Store ownership is set on the link row (store_id) above.
         }
 
-        // Add new layout block
-        FrontLayoutBlock::insert([
+        // Add new layout block — only the ones this store/template does not show yet: the
+        // GP247Front template seeds its own "Product home" block, and a second copy showed the
+        // section twice and ran its list query twice (US-storefront-catalog-listing-scales).
+        FrontLayoutBlock::insert(array_values(array_filter([
             [
                 'id'       => (string)\Illuminate\Support\Str::orderedUuid(),
                 'name'     => 'Product Home (Shop Package)',
@@ -93,7 +95,7 @@ class DataShopDefaultSeeder extends Seeder
                 'template' => $store->template,
                 'store_id' => $storeId,
             ]
-        ]);
+        ], fn (array $block) => !$this->layoutBlockExists($block))));
     
 
     }
@@ -116,6 +118,26 @@ class DataShopDefaultSeeder extends Seeder
         $defaults = \GP247\Core\Support\InstallDefaults::class;
 
         return class_exists($defaults) ? $defaults::$method($default) : $default;
+    }
+
+    /**
+     * Whether the store already shows this block (same view, page and template, in any
+     * position), whoever seeded it.
+     *
+     * @param array<string, mixed> $block Layout block row about to be inserted.
+     * @return bool
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-catalog-listing-scales
+     * @aidlc-adr storefront_catalog-listing-query
+     */
+    protected function layoutBlockExists(array $block): bool
+    {
+        return FrontLayoutBlock::where('store_id', $block['store_id'])
+            ->where('template', $block['template'])
+            ->where('page', $block['page'])
+            ->where('text', $block['text'])
+            ->exists();
     }
 
     public function dataConfigShop($storeId) {
