@@ -213,7 +213,53 @@ class ApiWebhookDeliveryTest extends TestCase
         WebhookDispatcher::kickIfDue();
 
         $this->assertSame(AdminApiWebhookDelivery::DELIVERED, $this->deliveriesOf($webhook)->sole()->status);
-        $this->assertNull(cache()->get(WebhookDispatcher::DUE_KEY), 'nothing left to send, no work on later requests');
+        $this->assertSame(0, cache()->get(WebhookDispatcher::DUE_KEY), 'nothing left to send, no work on later requests');
+    }
+
+    public function test_a_pending_retry_is_sent_on_the_next_request_after_the_cache_was_cleared(): void
+    {
+        $webhook = $this->makeWebhook();
+        Http::fake(['erp.example.com/*' => Http::sequence()->push('down', 500)->push('', 200)]);
+        Carbon::setTestNow(Carbon::parse('2026-12-01 08:00:00'));
+        ApiEvents::record('zztest.changed', 'ZZ-HOOK-12', '1', ['status' => 1]);
+        $this->assertSame(1, WebhookDispatcher::run());
+        $this->assertSame(AdminApiWebhookDelivery::PENDING, $this->deliveriesOf($webhook)->sole()->status);
+
+        cache()->forget(WebhookDispatcher::DUE_KEY); // php artisan cache:clear
+        Carbon::setTestNow(Carbon::parse('2026-12-01 08:02:00'));
+        $this->app->forgetInstance('gp247.webhook_run_scheduled');
+        $this->withoutDefer();
+        WebhookDispatcher::kickIfDue();
+
+        $this->assertSame(AdminApiWebhookDelivery::DELIVERED, $this->deliveriesOf($webhook)->sole()->status);
+    }
+
+    public function test_a_new_delivery_after_a_quiet_period_makes_the_marker_due_again(): void
+    {
+        $this->makeWebhook();
+        Http::fake(['erp.example.com/*' => Http::response('', 200)]);
+        cache()->forever(WebhookDispatcher::DUE_KEY, 0); // nothing was pending
+
+        ApiEvents::record('zztest.changed', 'ZZ-HOOK-13', '1', ['status' => 1]);
+
+        $this->assertGreaterThan(0, (int) cache()->get(WebhookDispatcher::DUE_KEY));
+    }
+
+    public function test_a_site_with_nothing_pending_reads_the_cache_once_and_queries_nothing(): void
+    {
+        cache()->forget(WebhookDispatcher::DUE_KEY);
+        WebhookDispatcher::kickIfDue(); // first request after the cache was lost: one lookup
+        $this->assertSame(0, cache()->get(WebhookDispatcher::DUE_KEY));
+
+        $queries = [];
+        DB::connection(GP247_DB_CONNECTION)->listen(function ($query) use (&$queries) {
+            if (str_contains($query->sql, 'api_webhook')) {
+                $queries[] = $query->sql;
+            }
+        });
+        WebhookDispatcher::kickIfDue();
+
+        $this->assertSame([], $queries);
     }
 
     public function test_a_broken_cache_never_breaks_the_visitor_request_that_checks_for_due_deliveries(): void
