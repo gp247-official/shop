@@ -56,6 +56,9 @@ class ShopSearchIndexCommandTest extends TestCase
     public function test_an_interrupted_rebuild_resumes_from_its_cursor(): void
     {
         $this->atLeastProducts(6);
+        // WHY from an empty index: rebuilding an index that is already ready keeps it ready (searches keep using it), so
+        // the "building" state this test follows only exists for a first build.
+        $this->searchIndexEmpty();
         $indexer = app(SearchIndexer::class);
         $indexer->start();
         $first = $indexer->rebuildSlice(5, 0.0);
