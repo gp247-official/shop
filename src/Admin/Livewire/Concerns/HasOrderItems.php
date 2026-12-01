@@ -497,8 +497,8 @@ trait HasOrderItems
         // 2026-08-16) — when increasing qty beyond stock, reject BEFORE writing /
         // decrementing stock so nothing partial is applied. Enable
         // product_buy_out_of_stock to sell beyond stock.
+        $product = ShopProduct::find($detail->product_id);
         if ($delta > 0) {
-            $product = ShopProduct::find($detail->product_id);
             if ($product !== null && !$product->hasStockForOrder($delta)) {
                 $this->notify('error', gp247_language_render('cart.item_over_qty', ['sku' => $detail->sku, 'qty' => $qty]));
 
@@ -510,8 +510,9 @@ trait HasOrderItems
         // refuse when a concurrent order consumed the stock between the pre-check above
         // and here (ADR compat-foundation_atomic-stock-movement). Decrement first, and
         // only write the line if it succeeded — otherwise the line would show the new
-        // qty while inventory never moved.
-        if ($qty !== $oldQty) {
+        // qty while inventory never moved. A line whose product no longer exists has no stock
+        // to move, so its quantity is saved as is (ADR compat-foundation_atomic-stock-movement, revised 2026-12-01).
+        if ($qty !== $oldQty && $product !== null) {
             if (!ShopProduct::updateStock($detail->product_id, $delta)) {
                 $this->notify('error', gp247_language_render('cart.item_over_qty', ['sku' => $detail->sku, 'qty' => $qty]));
 

@@ -97,7 +97,9 @@ class ShopProductTag extends Model
      */
     public static function normalizeAlias(string $name): string
     {
-        return gp247_word_limit(gp247_word_format_url(trim($name)), 120);
+        // WHY trim '-': the URL formatter turns unusable characters into dashes, so a name such
+        // as "###" would otherwise become the alias "-" instead of '' and create an empty tag.
+        return gp247_word_limit(trim(gp247_word_format_url(trim($name)), '-'), 120);
     }
 
     /**

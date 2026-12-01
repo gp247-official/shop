@@ -12,8 +12,9 @@ use Illuminate\Validation\Rule;
  * screen (add/edit form left, list right) on the shared core ResourcePanel base,
  * matching the BrandManager layout (rule ui-tailadmin P1). Manages the normalized
  * shop_product_tag taxonomy (name, alias auto-from-name & unique, status, sort) that
- * products link to via the pivot. Distinct from product_type (delivery type). Gated
- * by `admin_product` — the same permission that guards product editing.
+ * products link to via the pivot. Distinct from product_type (delivery type). Access is
+ * decided by the screen's URI (`admin_product_tag.index`, RBAC layer 2): a role needs a
+ * permission covering that URI; `$permission` below is only the screen's label slug.
  *
  * @aidlc-unit shop-admin
  * @aidlc-story US-SADM-product-tags
