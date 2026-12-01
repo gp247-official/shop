@@ -9,10 +9,12 @@ use GP247\Shop\Search\ProductSearchDriver;
 use GP247\Shop\Search\ProductSearchQuery;
 use GP247\Shop\Search\ProductSearchResult;
 use GP247\Shop\Search\SearchDocument;
+use GP247\Shop\Tests\Feature\Compat\Support\FakeRebuildAwareSearchDriver;
 use GP247\Shop\Tests\Feature\Compat\Support\FakeSearchDriver;
 use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
 use GP247\Shop\Tests\TestCase;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -32,10 +34,25 @@ class ProductSearchDriverContractTest extends TestCase
     {
         parent::setUp();
         FakeSearchDriver::reset();
+        FakeRebuildAwareSearchDriver::reset();
+        Cache::forget('gp247_product_search_driver_down:fake');
+        Cache::forget('gp247_product_search_driver_down:fake-aware');
         config(['gp247-config.shop.search_drivers' => array_merge(
             (array) config('gp247-config.shop.search_drivers', []),
-            [['key' => 'fake', 'label' => 'Fake engine', 'class' => FakeSearchDriver::class]],
+            [['key' => 'fake', 'label' => 'Fake engine', 'class' => FakeSearchDriver::class],
+             ['key' => 'fake-aware', 'label' => 'Fake rebuild-aware engine', 'class' => FakeRebuildAwareSearchDriver::class]],
         )]);
+    }
+
+    /**
+     * Choose the fake engine and mark it fully synced, so that it answers searches.
+     *
+     * @return void
+     */
+    private function useFakeDriver(): void
+    {
+        IndexState::setDriver('fake');
+        IndexState::setDriverSynced('fake');
     }
 
     /**
@@ -63,7 +80,7 @@ class ProductSearchDriverContractTest extends TestCase
         $a = $this->makeSearchProduct(['en' => "Alpha {$code}"]);
         $b = $this->makeSearchProduct(['en' => "Beta {$code}"]);
         $this->searchIndexReady();
-        IndexState::setDriver('fake');
+        $this->useFakeDriver();
         FakeSearchDriver::$answer = [(string) $b->id, (string) $a->id];
 
         $this->assertSame([(string) $b->id, (string) $a->id], $this->storefront("anything {$code}"));
@@ -76,7 +93,7 @@ class ProductSearchDriverContractTest extends TestCase
         $visible = $this->makeSearchProduct(['en' => "Shown {$code}"]);
         $disabled = $this->makeSearchProduct(['en' => "Off {$code}"], ['status' => 0]);
         $this->searchIndexReady();
-        IndexState::setDriver('fake');
+        $this->useFakeDriver();
         FakeSearchDriver::$answer = ['PRD-DOES-NOT-EXIST', (string) $disabled->id, (string) $visible->id];
 
         $this->assertSame([(string) $visible->id], $this->storefront("anything {$code}"));
@@ -87,7 +104,7 @@ class ProductSearchDriverContractTest extends TestCase
         $code = $this->searchCode();
         $product = $this->makeSearchProduct(['en' => "Fallback {$code}"]);
         $this->searchIndexReady();
-        IndexState::setDriver('fake');
+        $this->useFakeDriver();
         FakeSearchDriver::$throw = true;
         Cache::forget('gp247_product_search_driver_failed:fake');
 
@@ -103,7 +120,7 @@ class ProductSearchDriverContractTest extends TestCase
         $code = $this->searchCode();
         $product = $this->makeSearchProduct(['en' => "Slow {$code}"]);
         $this->searchIndexReady();
-        IndexState::setDriver('fake');
+        $this->useFakeDriver();
         config(['gp247-config.shop.search_driver_timeout' => 0.01]);
         FakeSearchDriver::$sleepMs = 50;
         FakeSearchDriver::$answer = [];
@@ -163,5 +180,105 @@ class ProductSearchDriverContractTest extends TestCase
 
         $this->assertSame([(string) $product->id], $this->storefront("lonely {$code}"));
     }
-}
 
+    public function test_a_chosen_external_driver_is_not_asked_before_its_first_full_sync_and_the_database_index_answers(): void
+    {
+        $code = $this->searchCode();
+        $product = $this->makeSearchProduct(['en' => "Unsynced {$code}"]);
+        $this->searchIndexReady();
+        IndexState::setDriver('fake');
+        FakeSearchDriver::$answer = ['PRD-FROM-AN-EMPTY-ENGINE'];
+
+        $this->assertSame([(string) $product->id], $this->storefront("unsynced {$code}"));
+        $this->assertSame(0, FakeSearchDriver::$calls);
+        $result = app(ProductSearch::class)->search(ProductSearchQuery::make("unsynced {$code}", 'en', null, ProductSearchQuery::CONTEXT_STOREFRONT));
+        $this->assertSame('database', $result->driver);
+        $this->assertFalse($result->degraded);
+
+        IndexState::setDriverSynced('fake');
+        IndexState::setDriver('fake-aware');
+        $this->assertSame('', IndexState::driverSynced(), 'choosing another engine asks for a new full sync');
+    }
+
+    public function test_a_failed_sync_to_the_external_driver_records_the_drift_and_the_next_full_rebuild_clears_it(): void
+    {
+        IndexState::set(IndexState::READY);
+        $this->useFakeDriver();
+        FakeSearchDriver::$throw = true;
+        $product = $this->makeSearchProduct(['en' => 'Drifted']);
+        ProductSearch::flush();
+        $this->assertNotSame('', IndexState::driftAt());
+
+        FakeSearchDriver::$throw = false;
+        $this->assertSame(0, Artisan::call('gp247:shop-search-index'));
+
+        $this->assertSame('', IndexState::driftAt());
+        $this->assertSame('fake', IndexState::driverSynced());
+        $this->assertContains((string) $product->id, array_map(fn (SearchDocument $d) => $d->id, FakeSearchDriver::$synced));
+    }
+
+    public function test_products_re_indexed_lazily_are_sent_to_the_external_driver(): void
+    {
+        $code = $this->searchCode();
+        $product = $this->makeSearchProduct(['en' => "Lazy {$code}"]);
+        $this->searchIndexReady();
+        $this->useFakeDriver();
+        FakeSearchDriver::$answer = [(string) $product->id];
+        app(\GP247\Shop\Search\SearchIndexer::class)->markStale([(string) $product->id]);
+        Cache::forget('gp247_product_search_stale_slice_lock');
+
+        $this->storefront("lazy {$code}");
+        ProductSearch::flush();
+
+        $this->assertContains((string) $product->id, array_map(fn (SearchDocument $d) => $d->id, FakeSearchDriver::$synced));
+    }
+
+    public function test_a_rebuild_aware_driver_is_told_when_a_full_rebuild_starts_and_finishes(): void
+    {
+        IndexState::setDriver('fake-aware');
+
+        $this->assertSame(0, Artisan::call('gp247:shop-search-index', ['--chunk' => 50]));
+
+        $this->assertSame('started', FakeRebuildAwareSearchDriver::$events[0] ?? null);
+        $this->assertSame('finished', end(FakeRebuildAwareSearchDriver::$events));
+        $this->assertContains('sync', FakeRebuildAwareSearchDriver::$events);
+        $this->assertSame('fake-aware', IndexState::driverSynced());
+    }
+
+    public function test_a_driver_switched_during_a_rebuild_is_not_marked_synced(): void
+    {
+        $this->searchIndexReady();
+        IndexState::setDriver('fake-aware');
+        $search = app(ProductSearch::class);
+        $search->startExternalRebuild();
+        IndexState::setDriver('fake');
+
+        $this->assertFalse($search->finishExternalRebuild('fake-aware'));
+        $this->assertSame('', IndexState::driverSynced());
+        $this->assertNotContains('finished', FakeRebuildAwareSearchDriver::$events);
+    }
+
+    public function test_a_failing_rebuild_finish_leaves_the_driver_unsynced_and_records_the_drift(): void
+    {
+        IndexState::setDriver('fake-aware');
+        FakeRebuildAwareSearchDriver::$throwFinished = true;
+
+        $this->assertNotSame(0, Artisan::call('gp247:shop-search-index'));
+
+        $this->assertSame('', IndexState::driverSynced());
+        $this->assertNotSame('', IndexState::driftAt());
+    }
+
+    public function test_changes_skipped_while_a_failing_engine_is_left_alone_record_the_drift(): void
+    {
+        IndexState::set(IndexState::READY);
+        $this->useFakeDriver();
+        Cache::put('gp247_product_search_driver_down:fake', 1, 60);
+
+        $this->makeSearchProduct(['en' => 'Skipped']);
+        ProductSearch::flush();
+
+        $this->assertSame([], FakeSearchDriver::$synced);
+        $this->assertNotSame('', IndexState::driftAt());
+    }
+}

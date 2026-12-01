@@ -10,10 +10,12 @@ use GP247\Shop\Admin\Livewire\ProductSearchSettings;
 use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Search\IndexState;
 use GP247\Shop\Search\ProductSearchHealthCheck;
+use GP247\Shop\Tests\Feature\Compat\Support\FakeRebuildAwareSearchDriver;
 use GP247\Shop\Tests\Feature\Compat\Support\FakeSearchDriver;
 use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
 use GP247\Shop\Tests\TestCase;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 
@@ -161,5 +163,107 @@ class ProductSearchSettingsTest extends TestCase
         $this->assertFalse(IndexState::rebuilding());
         $this->assertSame(IndexState::READY, IndexState::state());
         $component->assertSet('building', false);
+    }
+
+    /**
+     * Register the fake engine next to the database driver.
+     *
+     * @return void
+     */
+    private function registerFakeEngine(): void
+    {
+        FakeSearchDriver::reset();
+        Cache::forget('gp247_product_search_driver_down:fake');
+        config(['gp247-config.shop.search_drivers' => array_merge(
+            (array) config('gp247-config.shop.search_drivers', []),
+            [['key' => 'fake', 'label' => 'Fake engine', 'class' => FakeSearchDriver::class]],
+        )]);
+    }
+
+    public function test_rebuilding_from_the_search_tab_also_sends_every_product_to_the_chosen_external_driver(): void
+    {
+        $this->registerFakeEngine();
+        $this->searchIndexReady();
+        IndexState::setDriver('fake');
+
+        $component = Livewire::test(ProductSearchSettings::class)->call('rebuild');
+        for ($i = 0; $i < 50 && IndexState::rebuilding(); $i++) {
+            $component->call('tickSearchIndex');
+        }
+
+        $sent = array_unique(array_map(fn ($d) => $d->id, FakeSearchDriver::$synced));
+        $this->assertCount(ShopProduct::count(), $sent);
+        $this->assertSame('fake', IndexState::driverSynced());
+        $this->assertSame('', IndexState::driftAt());
+    }
+
+    public function test_the_search_tab_says_whether_the_external_driver_is_synced(): void
+    {
+        $this->registerFakeEngine();
+        $this->searchIndexReady();
+        IndexState::setDriver('fake');
+
+        Livewire::test(ProductSearchSettings::class)
+            ->assertSeeHtml('data-testid="shop-config-search-driver-sync"')
+            ->assertSee(gp247_language_render('admin.shop_config.search.driver_sync_pending'));
+        $this->assertSame('warning', (new ProductSearchHealthCheck())->evaluate()->level);
+
+        IndexState::setDriverSynced('fake');
+        Livewire::test(ProductSearchSettings::class)
+            ->assertSee(gp247_language_render('admin.shop_config.search.driver_sync_ok'));
+        $this->assertSame('ok', (new ProductSearchHealthCheck())->evaluate()->level);
+
+        IndexState::markDrift();
+        Livewire::test(ProductSearchSettings::class)
+            ->assertSee(gp247_language_render('admin.shop_config.search.driver_sync_drift', ['at' => IndexState::driftAt()]));
+        $this->assertSame('warning', (new ProductSearchHealthCheck())->evaluate()->level);
+    }
+
+    public function test_the_sync_line_is_hidden_while_the_database_driver_is_used(): void
+    {
+        $this->registerFakeEngine();
+        $this->searchIndexReady();
+
+        Livewire::test(ProductSearchSettings::class)->assertDontSeeHtml('data-testid="shop-config-search-driver-sync"');
+    }
+
+    public function test_the_engine_cannot_be_changed_while_the_index_is_being_rebuilt(): void
+    {
+        $this->registerFakeEngine();
+        $this->searchIndexReady();
+
+        Livewire::test(ProductSearchSettings::class)
+            ->call('rebuild')
+            ->set('driver', 'fake')
+            ->call('saveDriver')
+            ->assertSet('driver', 'database');
+
+        $this->assertSame('database', IndexState::driverKey());
+    }
+
+    public function test_a_rebuild_resumed_in_a_new_tab_tells_the_engine_it_started_only_once(): void
+    {
+        FakeRebuildAwareSearchDriver::reset();
+        config(['gp247-config.shop.search_drivers' => array_merge(
+            (array) config('gp247-config.shop.search_drivers', []),
+            [['key' => 'fake-aware', 'label' => 'Fake rebuild-aware engine', 'class' => FakeRebuildAwareSearchDriver::class]],
+        )]);
+        $this->searchIndexReady();
+        IndexState::setDriver('fake-aware');
+        // A first tab started the rebuild and indexed a few products, then was closed.
+        $indexer = app(\GP247\Shop\Search\SearchIndexer::class);
+        $indexer->start();
+        app(\GP247\Shop\Search\ProductSearch::class)->startExternalRebuild();
+        $this->assertFalse($indexer->rebuildSlice(5)['finished']);
+        $indexer->release();
+
+        $tab = Livewire::test(ProductSearchSettings::class)->assertSet('building', true);
+        for ($i = 0; $i < 50 && IndexState::rebuilding(); $i++) {
+            $tab->call('tickSearchIndex');
+        }
+
+        $this->assertSame(1, count(array_keys(FakeRebuildAwareSearchDriver::$events, 'started')));
+        $this->assertSame('finished', end(FakeRebuildAwareSearchDriver::$events));
+        $this->assertSame('fake-aware', IndexState::driverSynced());
     }
 }

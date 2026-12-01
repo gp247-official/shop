@@ -1,7 +1,8 @@
 {{--
     "Search" tab of the Configuration hub (ProductSearchSettings): state of the product search index, rebuild in the
     browser slice by slice (polls tickSearchIndex while building), and the search driver picker shown only when a
-    plugin registered an engine. Only classes already in the built admin.css of core (gp247.md §3a).
+    plugin registered an engine, with the sync state of the chosen external engine. Only classes already in the built
+    admin.css of core.
 
     @aidlc-unit shop-admin
     @aidlc-story US-SADM-product-search-settings
@@ -88,6 +89,17 @@
                     <x-gp247::button type="button" wire:click="saveDriver">{{ gp247_language_render('action.save') }}</x-gp247::button>
                 </div>
                 <p class="text-xs text-gray-500 dark:text-gray-400">{{ gp247_language_render('admin.shop_config.search.driver_help', ['driver' => gp247_language_render($drivers[$activeDriver]['label'] ?? $activeDriver)]) }}</p>
+                @if ($driverSync !== null)
+                    <div data-testid="shop-config-search-driver-sync">
+                        @if ($driverSync['state'] === 'ok')
+                            <p class="text-sm text-gray-600 dark:text-gray-300">{{ gp247_language_render('admin.shop_config.search.driver_sync_ok') }}</p>
+                        @elseif ($driverSync['state'] === 'drift')
+                            <x-gp247::alert type="warning">{{ gp247_language_render('admin.shop_config.search.driver_sync_drift', ['at' => $driverSync['at']]) }}</x-gp247::alert>
+                        @else
+                            <x-gp247::alert type="warning">{{ gp247_language_render('admin.shop_config.search.driver_sync_pending') }}</x-gp247::alert>
+                        @endif
+                    </div>
+                @endif
             </div>
         </x-gp247::card>
     @endif

@@ -64,6 +64,11 @@ class ProductSearch
         }
         $ready = IndexState::available() && IndexState::state() === IndexState::READY;
         $degraded = false;
+        // WHY before asking any driver: stale documents are re-indexed only from here; when an external engine answers,
+        // the lazy slice must still run, or renamed brands / categories would stay stale in both indexes.
+        if ($ready && in_array($query->context, [ProductSearchQuery::CONTEXT_STOREFRONT, ProductSearchQuery::CONTEXT_ADMIN], true)) {
+            $this->scheduleStaleSlice();
+        }
 
         $key = $this->activeDriverKey();
         if ($key !== 'database') {
@@ -74,9 +79,6 @@ class ProductSearch
             $degraded = true;
         }
         if ($ready) {
-            if (in_array($query->context, [ProductSearchQuery::CONTEXT_STOREFRONT, ProductSearchQuery::CONTEXT_ADMIN], true)) {
-                $this->scheduleStaleSlice();
-            }
             $result = $this->driver('database')->search($query);
 
             return $degraded ? $result->asDegraded() : $result;
@@ -185,11 +187,26 @@ class ProductSearch
     }
 
     /**
-     * Key of the driver used now: the chosen one when it is still registered and its class exists, else `database`.
+     * Key of the driver that answers searches now: the chosen external one when it is still registered and has received a
+     * full sync since it was chosen, else `database`.
      *
      * @return string
      */
     public function activeDriverKey(): string
+    {
+        $chosen = $this->chosenDriverKey();
+        // WHY wait for a full sync: a newly chosen engine holds nothing — it would answer every search with no result,
+        // which is not an error, so the fallback would never start (US-CMP-product-search-driver-contract).
+        return $chosen !== 'database' && IndexState::driverSynced() === $chosen ? $chosen : 'database';
+    }
+
+    /**
+     * Key of the driver the root admin chose when it is still registered and its class exists, else `database`. Products
+     * are sent to it even before its first full sync.
+     *
+     * @return string
+     */
+    public function chosenDriverKey(): string
     {
         $chosen = IndexState::available() ? IndexState::driverKey() : 'database';
         if ($chosen === 'database') {
@@ -297,7 +314,9 @@ class ProductSearch
         }
         if (!empty($pending['stale'])) {
             try {
-                $indexer->indexStale(200, 1.0);
+                $stale = $indexer->indexStaleIds(200, 1.0);
+                $index = array_values(array_unique(array_merge($index, $stale['indexed'])));
+                $remove = array_values(array_unique(array_merge($remove, $stale['removed'])));
             } catch (\Throwable $e) {
                 self::report('index', $e);
             }
@@ -314,8 +333,14 @@ class ProductSearch
      */
     public function syncExternal(array $indexed, array $removed): void
     {
-        $key = $this->activeDriverKey();
-        if ($key === 'database' || ($indexed === [] && $removed === []) || self::driverDown($key)) {
+        $key = $this->chosenDriverKey();
+        if ($key === 'database' || ($indexed === [] && $removed === [])) {
+            return;
+        }
+        if (self::driverDown($key)) {
+            // WHY mark the drift: these changes are not sent now and nothing sends them later but a full rebuild.
+            IndexState::markDrift();
+
             return;
         }
         try {
@@ -331,8 +356,104 @@ class ProductSearch
             }
         } catch (\Throwable $e) {
             self::markDriverDown($key);
+            IndexState::markDrift();
             self::report($key, $e);
         }
+    }
+
+    /**
+     * A full rebuild of the whole site starts (first slice): clear the drift mark — every product is sent again — and tell
+     * a rebuild-aware driver. Does nothing while the `database` driver is chosen. Never throws.
+     *
+     * @return void
+     */
+    public function startExternalRebuild(): void
+    {
+        $key = $this->chosenDriverKey();
+        if ($key === 'database') {
+            return;
+        }
+        try {
+            IndexState::clearDrift();
+            // WHY close the breaker too: a save during the rebuild would otherwise skip the engine, mark the drift and stop
+            // the rest of this rebuild from being sent.
+            Cache::forget('gp247_product_search_driver_down:' . $key);
+            $driver = $this->driver($key);
+            if ($driver instanceof RebuildAwareSearchDriver) {
+                $driver->rebuildStarted();
+            }
+        } catch (\Throwable $e) {
+            IndexState::markDrift();
+            self::report($key, $e);
+        }
+    }
+
+    /**
+     * Send one slice of a full rebuild to the chosen external driver (batches of 200). The circuit breaker is ignored — a
+     * rebuild is an explicit action — but once this rebuild has failed the remaining slices are not sent. Never throws.
+     *
+     * @param array<int, string> $productIds
+     * @param bool               $fullRebuild False for a single-store run: it sends its products even when the index drifted.
+     * @return string|null Error message of the driver, null when sent (or nothing to send).
+     */
+    public function syncExternalSlice(array $productIds, bool $fullRebuild = true): ?string
+    {
+        $key = $this->chosenDriverKey();
+        if ($key === 'database' || $productIds === [] || ($fullRebuild && IndexState::driftAt() !== '')) {
+            return null;
+        }
+        try {
+            $driver = $this->driver($key);
+            foreach (array_chunk(array_map('strval', $productIds), 200) as $chunk) {
+                $docs = SearchDocument::forProducts($chunk);
+                if ($docs !== []) {
+                    $driver->sync(array_values($docs));
+                }
+            }
+        } catch (\Throwable $e) {
+            IndexState::markDrift();
+            self::report($key, $e);
+
+            return $e->getMessage();
+        }
+
+        return null;
+    }
+
+    /**
+     * The last slice of a full rebuild was indexed: tell a rebuild-aware driver, then mark the chosen external driver
+     * synced when nothing failed since startExternalRebuild(). Never throws.
+     *
+     * @param string|null $startedWith Driver chosen when the rebuild started (a caller that knows it); another driver now ⇒ not synced.
+     * @return bool|null True when synced, false when it failed, null while the `database` driver is chosen.
+     */
+    public function finishExternalRebuild(?string $startedWith = null): ?bool
+    {
+        $key = $this->chosenDriverKey();
+        if ($key === 'database') {
+            return null;
+        }
+        try {
+            // WHY these checks: a driver switched mid-rebuild received only part of the products, and a rebuild started
+            // by another tab / command since our last slice would see its documents dropped by rebuildFinished().
+            if (($startedWith !== null && $startedWith !== $key) || IndexState::driftAt() !== ''
+                || IndexState::rebuilding() || IndexState::state() !== IndexState::READY) {
+                return false;
+            }
+            $driver = $this->driver($key);
+            if ($driver instanceof RebuildAwareSearchDriver) {
+                $driver->rebuildFinished();
+            }
+            IndexState::setDriverSynced($key);
+            Cache::forget('gp247_product_search_driver_down:' . $key);
+        } catch (\Throwable $e) {
+            IndexState::markDrift();
+            self::report($key, $e);
+
+            return false;
+        }
+
+        return true;
     }
 
     /**

@@ -70,8 +70,9 @@ class ProductSearchSettings extends GP247AdminComponent
     }
 
     /**
-     * Index the next slice. Each slice takes the lock and gives it back, so two open tabs never write at once and a
-     * closed tab never blocks the next one.
+     * Index the next slice and send it to the chosen external search driver (the first slice of a fresh rebuild tells
+     * the driver it starts, the last one that it finished). Each slice takes the lock and gives it back, so two open
+     * tabs never write at once and a closed tab never blocks the next one.
      *
      * @return void
      * @throws \GP247\Core\AdminShell\Domain\AuthorizationException When denied.
@@ -88,14 +89,20 @@ class ProductSearchSettings extends GP247AdminComponent
         if (!$indexer->start()) {
             return;
         }
+        $search = app(ProductSearch::class);
         try {
+            if (IndexState::cursor() === '') {
+                $search->startExternalRebuild();
+            }
             $progress = $indexer->rebuildSlice(self::SLICE);
+            $search->syncExternalSlice($progress['ids']);
         } finally {
             $indexer->release();
         }
         if ($progress['finished']) {
             $this->building = false;
-            $this->notify('success', (string) gp247_language_render('admin.shop_config.search.done'));
+            $synced = $search->finishExternalRebuild();
+            $this->notify($synced === false ? 'warning' : 'success', (string) gp247_language_render($synced === false ? 'admin.shop_config.search.done_driver_failed' : 'admin.shop_config.search.done'));
         }
     }
 
@@ -113,8 +120,16 @@ class ProductSearchSettings extends GP247AdminComponent
 
             return;
         }
+        if ($this->driver !== IndexState::driverKey() && $this->inProgress()) {
+            // WHY refuse: the engine picked now would receive only the products after the cursor of the running rebuild.
+            $this->driver = IndexState::driverKey();
+            $this->notify('warning', (string) gp247_language_render('admin.shop_config.search.driver_busy'));
+
+            return;
+        }
         IndexState::setDriver($this->driver);
-        $this->notify('success', (string) gp247_language_render('admin.shop_config.search.driver_saved'));
+        $pending = $this->driver !== 'database' && IndexState::driverSynced() !== $this->driver;
+        $this->notify('success', (string) gp247_language_render($pending ? 'admin.shop_config.search.driver_saved_sync' : 'admin.shop_config.search.driver_saved'));
     }
 
     /**
@@ -132,9 +147,30 @@ class ProductSearchSettings extends GP247AdminComponent
                 ? (int) floor(app(SearchIndexer::class)->builtCount() * 100 / $status['products']) : 0,
             'drivers' => $drivers,
             'activeDriver' => app(ProductSearch::class)->activeDriverKey(),
-            'driverMissing' => $chosen !== 'database' && app(ProductSearch::class)->activeDriverKey() === 'database' ? $chosen : null,
+            'driverMissing' => $chosen !== 'database' && app(ProductSearch::class)->chosenDriverKey() === 'database' ? $chosen : null,
+            'driverSync' => $this->driverSync(),
             'isRoot' => $this->isRoot(),
         ]);
+    }
+
+    /**
+     * Sync line of the chosen external driver: `pending` (no full sync yet — the database index answers), `drift` (a
+     * change failed to reach it since `at`) or `ok`. Null while the `database` driver is chosen.
+     *
+     * @return array{state: string, at: string}|null
+     */
+    private function driverSync(): ?array
+    {
+        $key = app(ProductSearch::class)->chosenDriverKey();
+        if ($key === 'database') {
+            return null;
+        }
+        $drift = IndexState::driftAt();
+
+        return [
+            'state' => IndexState::driverSynced() !== $key ? 'pending' : ($drift !== '' ? 'drift' : 'ok'),
+            'at' => $drift,
+        ];
     }
 
     /**

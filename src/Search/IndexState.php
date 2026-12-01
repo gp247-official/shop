@@ -30,6 +30,8 @@ final class IndexState
     private const KEY_BUILT_AT = 'product_search_index_built_at';
     private const KEY_DRIVER = 'product_search_driver';
     private const KEY_REBUILDING = 'product_search_index_rebuilding';
+    private const KEY_DRIVER_SYNCED = 'product_search_driver_synced';
+    private const KEY_DRIVER_DRIFT = 'product_search_driver_drift_at';
 
     /** Container key of this request's copy of the rows. */
     private const MEMO = 'gp247.product_search.state_rows';
@@ -196,7 +198,73 @@ final class IndexState
      */
     public static function setDriver(string $key): void
     {
+        // WHY forget the sync marks on a change: the new engine holds nothing yet — it must receive a full sync before it
+        // answers searches (US-CMP-product-search-driver-contract).
+        if ($key !== self::driverKey()) {
+            self::write(self::KEY_DRIVER_SYNCED, '');
+            self::write(self::KEY_DRIVER_DRIFT, '');
+        }
         self::write(self::KEY_DRIVER, $key);
+    }
+
+    /**
+     * Key of the external driver that last received a full sync ('' when none). An external driver answers searches only
+     * when it is this one.
+     *
+     * @return string
+     */
+    public static function driverSynced(): string
+    {
+        return self::read(self::KEY_DRIVER_SYNCED);
+    }
+
+    /**
+     * Record that an external driver received every product; clears the drift mark.
+     *
+     * @param string $key
+     * @return void
+     */
+    public static function setDriverSynced(string $key): void
+    {
+        self::write(self::KEY_DRIVER_SYNCED, $key);
+        self::write(self::KEY_DRIVER_DRIFT, '');
+    }
+
+    /**
+     * When a sync / remove of the external driver first failed since its last full sync ('' when in sync).
+     *
+     * @return string
+     */
+    public static function driftAt(): string
+    {
+        return self::read(self::KEY_DRIVER_DRIFT);
+    }
+
+    /**
+     * Forget the drift mark (a full rebuild sends every product again).
+     *
+     * @return void
+     */
+    public static function clearDrift(): void
+    {
+        self::write(self::KEY_DRIVER_DRIFT, '');
+    }
+
+    /**
+     * Mark the external index out of sync (keeps the first moment). Never throws: it runs where a failure is already
+     * being handled.
+     *
+     * @return void
+     */
+    public static function markDrift(): void
+    {
+        try {
+            if (self::driftAt() === '') {
+                self::write(self::KEY_DRIVER_DRIFT, date('Y-m-d H:i:s'));
+            }
+        } catch (\Throwable $e) {
+            // The configuration table is unreachable; the failure itself is reported by the caller.
+        }
     }
 
     /**
@@ -236,7 +304,7 @@ final class IndexState
         if (!app()->bound(self::MEMO)) {
             try {
                 $rows = AdminConfig::where('store_id', self::globalStore())
-                    ->whereIn('key', [self::KEY_STATE, self::KEY_CURSOR, self::KEY_BUILT_AT, self::KEY_DRIVER, self::KEY_REBUILDING])
+                    ->whereIn('key', [self::KEY_STATE, self::KEY_CURSOR, self::KEY_BUILT_AT, self::KEY_DRIVER, self::KEY_REBUILDING, self::KEY_DRIVER_SYNCED, self::KEY_DRIVER_DRIFT])
                     ->pluck('value', 'key')->all();
             } catch (\Throwable $e) {
                 $rows = ['__error' => true];

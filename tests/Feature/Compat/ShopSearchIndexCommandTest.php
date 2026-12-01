@@ -5,6 +5,7 @@ namespace GP247\Shop\Tests\Feature\Compat;
 use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Search\IndexState;
 use GP247\Shop\Search\SearchIndexer;
+use GP247\Shop\Tests\Feature\Compat\Support\FakeSearchDriver;
 use GP247\Shop\Tests\Feature\Compat\Support\ProductSearchFixtures;
 use GP247\Shop\Tests\TestCase;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -119,5 +120,28 @@ class ShopSearchIndexCommandTest extends TestCase
         $this->assertSame(0, Artisan::call('gp247:shop-search-index'));
         $this->assertSame(IndexState::READY, IndexState::state());
         $this->assertFalse(IndexState::rebuilding());
+    }
+
+    public function test_a_full_rebuild_marks_the_external_driver_synced_and_clears_the_drift_but_a_single_store_rebuild_does_not(): void
+    {
+        FakeSearchDriver::reset();
+        \Illuminate\Support\Facades\Cache::forget('gp247_product_search_driver_down:fake');
+        config(['gp247-config.shop.search_drivers' => array_merge(
+            (array) config('gp247-config.shop.search_drivers', []),
+            [['key' => 'fake', 'label' => 'Fake engine', 'class' => FakeSearchDriver::class]],
+        )]);
+        $this->searchIndexReady();
+        IndexState::setDriver('fake');
+        IndexState::markDrift();
+        $store = (string) (defined('GP247_STORE_ID_ROOT') ? GP247_STORE_ID_ROOT : '1');
+
+        $this->assertSame(0, Artisan::call('gp247:shop-search-index', ['--store' => $store]));
+        $this->assertSame('', IndexState::driverSynced());
+        $this->assertNotSame('', IndexState::driftAt());
+
+        $this->assertSame(0, Artisan::call('gp247:shop-search-index', ['--json' => true]));
+        $this->assertSame('fake', IndexState::driverSynced());
+        $this->assertSame('', IndexState::driftAt());
+        $this->assertTrue((bool) (json_decode(Artisan::output(), true)['data']['external_driver']['synced'] ?? false));
     }
 }

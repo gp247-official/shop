@@ -56,12 +56,20 @@ class ShopSearchIndex extends GP247Command
             return $this->respondFailure('locked', 'Another rebuild is running (Configuration › Search or another command). Try again in a minute.');
         }
 
-        $progress = ['done' => 0, 'total' => 0, 'finished' => false, 'cursor' => ''];
+        $search = app(ProductSearch::class);
+        $key = $search->chosenDriverKey();
+        $error = null;
+        // WHY only a fresh full rebuild tells the driver it started: a run that resumes a cursor continues the same rebuild.
+        if ($store === '' && IndexState::cursor() === '') {
+            $search->startExternalRebuild();
+        }
+        $progress = ['done' => 0, 'total' => 0, 'finished' => false, 'cursor' => '', 'ids' => []];
         try {
             for ($i = 0; $i < self::MAX_SLICES && !$progress['finished']; $i++) {
                 $progress = $store === ''
                     ? $indexer->rebuildSlice($chunk)
                     : $this->storeSlice($indexer, $store, $chunk, $progress['cursor']);
+                $error = $search->syncExternalSlice($progress['ids'], $store === '') ?? $error;
                 if (!$this->isJson()) {
                     $this->line(sprintf('  %d / %d', $progress['done'], $progress['total']));
                 }
@@ -69,8 +77,14 @@ class ShopSearchIndex extends GP247Command
         } finally {
             $indexer->release();
         }
-
-        $synced = $this->syncExternal($store);
+        $synced = $key === 'database' ? null : [
+            'key' => $key,
+            'error' => $error ?? ($store === '' && IndexState::driftAt() !== '' ? 'the external index is out of sync' : null),
+            'synced' => $store === '' && $progress['finished'] ? (bool) $search->finishExternalRebuild($key) : false,
+        ];
+        if ($synced !== null && $synced['error'] === null && $store === '' && !$synced['synced']) {
+            $synced['error'] = 'the search driver did not finish the rebuild';
+        }
         $result = [
             'state' => IndexState::state(), 'products' => $progress['total'], 'store' => $store !== '' ? $store : null,
             'seconds' => round(microtime(true) - $started, 1), 'peak_memory_mb' => round(memory_get_peak_usage(true) / 1048576, 1),
@@ -93,7 +107,7 @@ class ShopSearchIndex extends GP247Command
      * @param string        $store
      * @param int           $chunk
      * @param string        $cursor
-     * @return array{done: int, total: int, finished: bool, cursor: string}
+     * @return array{done: int, total: int, finished: bool, cursor: string, ids: array<int, string>}
      */
     private function storeSlice(SearchIndexer $indexer, string $store, int $chunk, string $cursor): array
     {
@@ -102,42 +116,12 @@ class ShopSearchIndex extends GP247Command
             ->orderBy('id')->limit($chunk)->pluck('id')->map(fn ($id) => (string) $id)->all();
         $total = \Illuminate\Support\Facades\DB::connection(GP247_DB_CONNECTION)->table(GP247_DB_PREFIX . 'shop_product')->where('store_id', $store)->count();
         if ($ids === []) {
-            return ['done' => $total, 'total' => $total, 'finished' => true, 'cursor' => $cursor];
+            return ['done' => $total, 'total' => $total, 'finished' => true, 'cursor' => $cursor, 'ids' => []];
         }
         $indexer->index($ids);
         $last = (string) end($ids);
 
         return ['done' => \Illuminate\Support\Facades\DB::connection(GP247_DB_CONNECTION)->table(GP247_DB_PREFIX . 'shop_product')
-            ->where('store_id', $store)->where('id', '<=', $last)->count(), 'total' => $total, 'finished' => false, 'cursor' => $last];
-    }
-
-    /**
-     * Send every product to the chosen external driver, in batches.
-     *
-     * @param string $store '' for every store.
-     * @return array{key: string, error: string|null}|null Null when the `database` driver is used.
-     */
-    private function syncExternal(string $store): ?array
-    {
-        $search = app(ProductSearch::class);
-        $key = $search->activeDriverKey();
-        if ($key === 'database') {
-            return null;
-        }
-        try {
-            $driver = $search->driver($key);
-            \Illuminate\Support\Facades\DB::connection(GP247_DB_CONNECTION)->table(GP247_DB_PREFIX . 'shop_product')
-                ->when($store !== '', fn ($q) => $q->where('store_id', $store))
-                ->orderBy('id')->select('id')->chunk(200, function ($rows) use ($driver) {
-                    $docs = \GP247\Shop\Search\SearchDocument::forProducts($rows->pluck('id')->map(fn ($id) => (string) $id)->all());
-                    if ($docs !== []) {
-                        $driver->sync(array_values($docs));
-                    }
-                });
-        } catch (\Throwable $e) {
-            return ['key' => $key, 'error' => $e->getMessage()];
-        }
-
-        return ['key' => $key, 'error' => null];
+            ->where('store_id', $store)->where('id', '<=', $last)->count(), 'total' => $total, 'finished' => false, 'cursor' => $last, 'ids' => $ids];
     }
 }

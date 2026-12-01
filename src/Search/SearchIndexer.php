@@ -148,25 +148,44 @@ class SearchIndexer
      */
     public function indexStale(int $max = 200, float $seconds = 1.0): int
     {
+        $ids = $this->indexStaleIds($max, $seconds);
+
+        return count($ids['indexed']) + count($ids['removed']);
+    }
+
+    /**
+     * Same as indexStale(), returning the ids it indexed and those it removed because the product is gone (the caller
+     * sends both to the external search driver).
+     *
+     * @param int   $max
+     * @param float $seconds
+     * @return array{indexed: array<int, string>, removed: array<int, string>}
+     */
+    public function indexStaleIds(int $max = 200, float $seconds = 1.0): array
+    {
         if (!IndexState::available()) {
-            return 0;
+            return ['indexed' => [], 'removed' => []];
         }
         $started = microtime(true);
         $done = 0;
+        $indexed = [];
+        $removed = [];
         while ($done < $max) {
             $ids = $this->db()->table($this->t('shop_search_doc'))->where('stale', 1)->orderBy('id')->limit(min(50, $max - $done))->pluck('product_id')->all();
             if ($ids === []) {
                 Cache::forget(self::STALE_FLAG);
                 break;
             }
-            $this->index($ids);
+            $gone = array_map('strval', $this->index($ids));
+            array_push($indexed, ...array_diff(array_map('strval', $ids), $gone));
+            array_push($removed, ...$gone);
             $done += count($ids);
             if ($seconds > 0 && microtime(true) - $started >= $seconds) {
                 break;
             }
         }
 
-        return $done;
+        return ['indexed' => $indexed, 'removed' => $removed];
     }
 
     /**
@@ -246,7 +265,7 @@ class SearchIndexer
      * @param int   $chunk   Products per query.
      * @param float $seconds Time budget of the slice (0 = one chunk only).
      * @param string|null $storeId Only this store's products (state and cursor left as they are).
-     * @return array{done: int, total: int, finished: bool, cursor: string}
+     * @return array{done: int, total: int, finished: bool, cursor: string, ids: array<int, string>} `ids`: products indexed by this slice.
      */
     public function rebuildSlice(int $chunk = 500, float $seconds = 0.0, ?string $storeId = null): array
     {
@@ -254,6 +273,7 @@ class SearchIndexer
         $started = microtime(true);
         $cursor = $storeId === null ? IndexState::cursor() : '';
         $finished = false;
+        $sliceIds = [];
         do {
             $ids = $this->db()->table($this->t('shop_product'))
                 ->when($storeId !== null, fn ($q) => $q->where('store_id', $storeId))
@@ -264,6 +284,7 @@ class SearchIndexer
                 break;
             }
             $this->index($ids);
+            array_push($sliceIds, ...$ids);
             $cursor = (string) end($ids);
             if ($storeId === null) {
                 IndexState::setCursor($cursor);
@@ -280,7 +301,7 @@ class SearchIndexer
             $this->release();
         }
 
-        return ['done' => $this->countDone($cursor, $finished, $storeId), 'total' => $this->countProducts($storeId), 'finished' => $finished, 'cursor' => $cursor];
+        return ['done' => $this->countDone($cursor, $finished, $storeId), 'total' => $this->countProducts($storeId), 'finished' => $finished, 'cursor' => $cursor, 'ids' => $sliceIds];
     }
 
     /**

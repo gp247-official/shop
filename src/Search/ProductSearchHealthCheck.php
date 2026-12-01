@@ -7,12 +7,14 @@ use GP247\Core\AdminShell\Infrastructure\AdminAlert;
 use Illuminate\Support\Facades\Route;
 
 /**
- * "System alerts" row (and `gp247:doctor` line) while the product search index is not built: searches still work
- * with the slower LIKE, and the row points to Configuration › Search where the owner rebuilds it.
+ * "System alerts" row (and `gp247:doctor` line) while the product search index is not built — searches still work
+ * with the slower LIKE — or while the chosen external search engine has not received a full sync yet / has drifted
+ * (searches use the database index, or an engine missing some changes). The row points to Configuration › Search
+ * where the owner rebuilds it.
  *
  * @aidlc-unit shop-admin
  * @aidlc-story US-SADM-product-search-settings
- * @aidlc-adr compat-foundation_product-search-db-index
+ * @aidlc-adr compat-foundation_product-search-db-index, compat-foundation_product-search-driver-contract
  */
 class ProductSearchHealthCheck implements AdminAlertCheck
 {
@@ -48,6 +50,24 @@ class ProductSearchHealthCheck implements AdminAlertCheck
                 'product search index ' . $state . ' - rebuild on Configuration > Search or run php artisan gp247:shop-search-index',
                 $url,
                 $label,
+            );
+        }
+
+        $search = new ProductSearch();
+        $driver = $search->chosenDriverKey();
+        if ($driver !== 'database' && (IndexState::driverSynced() !== $driver || IndexState::driftAt() !== '')) {
+            $pending = IndexState::driverSynced() !== $driver;
+            $label = (string) (ProductSearch::drivers()[$driver]['label'] ?? $driver);
+
+            return AdminAlert::warning(
+                self::KEY,
+                (string) ($pending
+                    ? gp247_language_render('admin.shop_config.search.alert_driver_pending', ['driver' => gp247_language_render($label)])
+                    : gp247_language_render('admin.shop_config.search.alert_driver_drift', ['driver' => gp247_language_render($label), 'at' => IndexState::driftAt()])),
+                'search driver ' . $driver . ($pending ? ' not synced yet' : ' out of sync since ' . IndexState::driftAt())
+                    . ' - rebuild on Configuration > Search or run php artisan gp247:shop-search-index',
+                $url,
+                (string) gp247_language_render('admin.shop_config.search.tab'),
             );
         }
 

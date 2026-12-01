@@ -106,6 +106,8 @@ class ProductSearchHardeningTest extends TestCase
         $product = $this->makeSearchProduct(['en' => "Mug {$code}"]);
         $this->searchIndexReady();
         IndexState::setDriver('fake');
+        // A chosen engine answers only after a full sync (US-CMP-product-search-driver-contract).
+        IndexState::setDriverSynced('fake');
         FakeSearchDriver::$throw = true;
         Cache::forget('gp247_product_search_driver_down:fake');
 
