@@ -2,7 +2,6 @@
 
 namespace GP247\Shop\Tests\Feature\ShopAdmin;
 
-use GP247\Core\Models\AdminConfig;
 use GP247\Shop\Admin\Models\AdminCategory;
 use GP247\Shop\Tests\TestCase;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -25,16 +24,14 @@ class CategoryTitleCacheTest extends TestCase
      */
     public function test_the_cached_category_title_list_is_an_array_on_the_first_and_on_later_reads(): void
     {
-        foreach (['cache_status', 'cache_category'] as $key) {
-            AdminConfig::setConfigValue('global', $key, GP247_STORE_ID_GLOBAL, '1');
-        }
-        AdminConfig::forgetMemo();
+        // An in-memory cache driver turns the lookup-list cache on (gp247_cache_lookup_enabled).
+        config(['cache.default' => 'zz_memory', 'cache.stores.zz_memory' => ['driver' => 'redis']]);
         session(['adminStoreId' => 'zz-category-title-store']);
         // The key is reported present, then gone when read: the old two-step read returned null.
         Cache::shouldReceive('has')->andReturn(true);
         Cache::shouldReceive('get')->andReturnNull();
         Cache::shouldReceive('put')->andReturnTrue();
-        Cache::shouldReceive('remember')->andReturnUsing(fn ($key, $ttl, $build) => $build());
+        Cache::shouldReceive('remember')->twice()->andReturnUsing(fn ($key, $ttl, $build) => $build());
 
         $this->assertIsArray(AdminCategory::getListTitleAdmin());
         $this->assertIsArray(AdminCategory::getListTitleAdmin());

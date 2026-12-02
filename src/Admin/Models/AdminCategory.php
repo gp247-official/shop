@@ -3,7 +3,6 @@
 namespace GP247\Shop\Admin\Models;
 
 use GP247\Shop\Models\ShopCategory;
-use Cache;
 use GP247\Shop\Models\ShopCategoryDescription;
 
 class AdminCategory extends ShopCategory
@@ -137,16 +136,16 @@ class AdminCategory extends ShopCategory
             }
             return self::$getListTitleAdmin[$storeCache];
         };
-        if (gp247_config_global('cache_status') && gp247_config_global('cache_category')) {
-            // Embed the group version so gp247_cache_clear('cache_category') (a version
-            // bump) invalidates every store x locale variant at once — the `database`
-            // cache driver cannot wildcard-forget the old per-store/locale keys.
-            $cacheKey = $storeCache.'_cache_category_'.gp247_get_locale().'_v'.gp247_cache_version('category');
-            // WHY remember: has() then get() returns null when the key expires between the two
-            // calls (US-AUI-cache-config-hardening).
-            return Cache::remember($cacheKey, (int) (gp247_config_global('cache_time') ?: 600), $buildForStore);
+        // WHY first: building the key reads the group version (one query on the database driver),
+        // and shop keeps working on a core without the lookup-cache helpers.
+        if (!function_exists('gp247_cache_lookup_enabled') || !gp247_cache_lookup_enabled()) {
+            return $buildForStore();
         }
-        return $buildForStore();
+        // Embed the group version so gp247_cache_clear('cache_category') (a version
+        // bump) invalidates every store x locale variant at once — the `database`
+        // cache driver cannot wildcard-forget the old per-store/locale keys.
+        $cacheKey = $storeCache.'_cache_category_'.gp247_get_locale().'_v'.gp247_cache_version('category');
+        return gp247_cache_lookup($cacheKey, $buildForStore);
     }
 
 
