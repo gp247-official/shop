@@ -31,7 +31,10 @@ class CategoryTitleCacheTest extends TestCase
         Cache::shouldReceive('has')->andReturn(true);
         Cache::shouldReceive('get')->andReturnNull();
         Cache::shouldReceive('put')->andReturnTrue();
-        Cache::shouldReceive('remember')->twice()->andReturnUsing(fn ($key, $ttl, $build) => $build());
+        // WHY times(): with a core that decides by driver the list goes through the cache; an older
+        // core has no such helper and the list is read directly.
+        Cache::shouldReceive('remember')->times(function_exists('gp247_cache_lookup_enabled') ? 2 : 0)
+            ->andReturnUsing(fn ($key, $ttl, $build) => $build());
 
         $this->assertIsArray(AdminCategory::getListTitleAdmin());
         $this->assertIsArray(AdminCategory::getListTitleAdmin());
