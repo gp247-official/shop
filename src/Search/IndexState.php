@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\Schema;
  * Rows are read in one query per request (not through the shared config memo) and re-read after every write here,
  * because a rebuild changes them while the request runs. A site that never wrote the state gets it inferred once — tables missing ⇒ no
  * index; fewer index documents than products ⇒ `empty`; otherwise `ready` — and the inferred value is stored, never
- * written by a migration (ADR compat-foundation_public-release-migration-policy).
+ * written by a migration (ADR compat-foundation_public-release-migration-policy). Where it cannot be stored (the
+ * request may not write), it is still answered and inferred again by a later request.
  *
  * @aidlc-unit compat-foundation
  * @aidlc-story US-CMP-product-search-index-schema, US-SADM-product-search-settings
@@ -99,7 +100,14 @@ final class IndexState
             return self::EMPTY;
         }
         $state = self::infer();
-        self::write(self::KEY_STATE, $state);
+        try {
+            self::write(self::KEY_STATE, $state);
+        } catch (\Throwable $e) {
+            // WHY: reading the state must work where the request may not write (a read-only database, an area kept
+            // view-only) — a refused write here took the whole configuration screen down. Keep the inferred value
+            // for this request, so later reads neither count again nor retry; a request that can write stores it.
+            app()->instance(self::MEMO, [self::KEY_STATE => $state] + (app()->bound(self::MEMO) ? app(self::MEMO) : []) + ['__at' => microtime(true)]);
+        }
 
         return $state;
     }

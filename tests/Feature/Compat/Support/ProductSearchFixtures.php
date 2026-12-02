@@ -6,6 +6,7 @@ use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Models\ShopProductDescription;
 use GP247\Shop\Search\IndexState;
 use GP247\Shop\Search\ProductSearch;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Fixtures of the product search tests: products with a text per language, the index state, and the end of a request
@@ -93,5 +94,25 @@ trait ProductSearchFixtures
     {
         ProductSearch::flush();
         IndexState::set(IndexState::EMPTY);
+    }
+
+    /**
+     * Refuse every data-changing statement on the configuration table for the rest of the test, the way a read-only
+     * database or a guard that keeps an area view-only does.
+     *
+     * @return \ArrayObject<string, int> `refused` counts the statements turned away.
+     */
+    protected function refuseConfigWrites(): \ArrayObject
+    {
+        $seen = new \ArrayObject(['refused' => 0]);
+        $table = GP247_DB_PREFIX . 'admin_config';
+        DB::connection(GP247_DB_CONNECTION)->beforeExecuting(function (string $sql) use ($seen, $table): void {
+            if (preg_match('/^\s*(insert|update|delete|replace)\b/i', $sql) && str_contains($sql, $table)) {
+                $seen['refused']++;
+                throw new \RuntimeException('The configuration cannot be written.');
+            }
+        });
+
+        return $seen;
     }
 }

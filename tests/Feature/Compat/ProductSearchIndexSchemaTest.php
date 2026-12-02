@@ -235,6 +235,20 @@ class ProductSearchIndexSchemaTest extends TestCase
         $this->assertSame($docs >= $products ? IndexState::READY : IndexState::EMPTY, IndexState::state());
     }
 
+    public function test_the_state_is_answered_even_when_it_cannot_be_stored(): void
+    {
+        IndexState::forget();
+        $products = ShopProduct::count();
+        $docs = DB::connection(GP247_DB_CONNECTION)->table($this->t('shop_search_doc'))->count();
+        $expected = $docs >= $products ? IndexState::READY : IndexState::EMPTY;
+        $seen = $this->refuseConfigWrites();
+
+        $this->assertSame($expected, IndexState::state());
+        $this->assertSame($expected, IndexState::state());
+        // The inferred value is kept for the request: one attempt to store it, not one per read.
+        $this->assertSame(1, $seen['refused']);
+    }
+
     public function test_the_state_says_how_many_products_are_indexed(): void
     {
         $code = $this->searchCode();

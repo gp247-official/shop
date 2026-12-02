@@ -59,6 +59,16 @@ class ProductSearchSettingsTest extends TestCase
             ->assertDontSeeHtml('data-testid="shop-config-search-driver"');
     }
 
+    public function test_the_tab_opens_when_the_index_state_cannot_be_stored(): void
+    {
+        IndexState::forget();
+        $this->refuseConfigWrites();
+
+        Livewire::test(ProductSearchSettings::class)
+            ->assertSeeHtml('data-testid="shop-config-search-state"')
+            ->assertSeeHtml('data-testid="shop-config-search-rebuild"');
+    }
+
     public function test_rebuilding_runs_slice_by_slice_until_ready(): void
     {
         $this->searchIndexEmpty();
