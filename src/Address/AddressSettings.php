@@ -76,11 +76,20 @@ final class AddressSettings
     /**
      * Address views the store's template overrides without the shared address block.
      *
-     * @param string $storeId Store.
+     * @param string $storeId Store, or the GLOBAL scope (read as the root store).
      * @return array<int, string> Relative view paths.
+     *
+     * @aidlc-unit shop-address
+     * @aidlc-story US-shop-address-readiness-check
      */
     public static function staleTemplateViews(string $storeId): array
     {
+        // WHY: the GLOBAL scope has no store row (and so no template); the storefront the root
+        // admin configures from it is the root store's. Looking up '0' would fail every time.
+        $global = (string) (defined('GP247_STORE_ID_GLOBAL') ? GP247_STORE_ID_GLOBAL : '0');
+        if ($storeId === $global) {
+            $storeId = (string) (defined('GP247_STORE_ID_ROOT') ? GP247_STORE_ID_ROOT : '1');
+        }
         $template = function_exists('gp247_store_info') ? (string) gp247_store_info('template', null, $storeId) : '';
         // WHY: the name becomes part of a path; a template key is one folder name.
         if ($template === '' || preg_match('/^[A-Za-z0-9_\-]+$/', $template) !== 1) {

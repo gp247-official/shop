@@ -181,6 +181,32 @@ class AddressMappingFormTest extends TestCase
         }
     }
 
+    public function test_the_root_admin_is_warned_about_the_root_store_template_with_an_old_address_view(): void
+    {
+        $template = 'ZzAddressStaleTpl';
+        $dir = app_path('GP247/Templates/' . $template . '/auth');
+        \GP247\Core\Models\AdminStore::where('id', $this->rootStore())->update(['template' => $template]);
+        \GP247\Core\Models\AdminStore::forgetMemo();
+        @mkdir($dir, 0777, true);
+        file_put_contents($dir . '/shop_register.blade.php', '<form>no shared address block</form>');
+
+        try {
+            // WHY GLOBAL: the root admin edits the GLOBAL scope, which has no store row of its own;
+            // the storefront it affects is the root store's.
+            $this->assertSame(
+                ['auth/shop_register.blade.php'],
+                AddressSettings::staleTemplateViews((string) GP247_STORE_ID_GLOBAL)
+            );
+            $checks = collect(AddressSettings::readiness((string) GP247_STORE_ID_GLOBAL, 'VN'))->keyBy('key');
+            $this->assertSame('warning', $checks['template']->level ?? null);
+        } finally {
+            @unlink($dir . '/shop_register.blade.php');
+            @rmdir($dir);
+            @rmdir(dirname($dir));
+            \GP247\Core\Models\AdminStore::forgetMemo();
+        }
+    }
+
     public function test_a_country_without_a_plugin_has_nothing_to_configure(): void
     {
         FakeAddressRegistry::bind([]);
