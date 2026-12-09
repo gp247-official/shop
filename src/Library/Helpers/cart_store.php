@@ -248,6 +248,8 @@ if (!function_exists('gp247_line_tax') && !in_array('gp247_line_tax', config('gp
  * the final line takes whatever is left rather than its own rounded share. That keeps
  * `Σ shares = discount` exactly, which is what every later reconciliation compares, and
  * it makes the split deterministic: the same inputs always produce the same output.
+ * The remainder never leaves a line below zero or above its own amount
+ * (gp247_allocate_discount_bound_last).
  *
  * Deliberately a pure function of (line totals, discount). It never reads the shares
  * already stored on the order, because this runs again on every single line edit; an
@@ -260,6 +262,7 @@ if (!function_exists('gp247_line_tax') && !in_array('gp247_line_tax', config('gp
  *
  * @aidlc-unit shop-admin
  * @aidlc-story US-SADM-order-discount-pre-tax
+ * @aidlc-story US-CMP-002
  * @aidlc-adr shop-admin_order-discount-pre-tax
  */
 if (!function_exists('gp247_allocate_discount') && !in_array('gp247_allocate_discount', config('gp247_functions_except', []))) {
@@ -294,6 +297,53 @@ if (!function_exists('gp247_allocate_discount') && !in_array('gp247_allocate_dis
             $share = round($discount * (float) $amount / $subtotal, 2);
             $allocated += $share;
             $shares[$index] = $share;
+        }
+
+        return gp247_allocate_discount_bound_last($lineTotals, $shares);
+    }
+}
+
+/**
+ * Keep the last share of a discount split within [0, last line], moving the excess back.
+ *
+ * Rounding every earlier share to the cent can leave the remainder for the last line
+ * below zero ([1, 1, 1, 0.01] sharing 0.50 rounds to 0.17 × 3 = 0.51) or above that
+ * line's own amount ([0.04, 0.04, 0.04, 0.01] sharing 0.11 leaves 0.02 for a 0.01 line).
+ * Either way that line would be taxed on a negative base. Only then is the last share
+ * clamped and the difference handed back to the earlier lines, from the next-to-last
+ * upwards, each kept within [0, its own amount]. A remainder already inside the range is
+ * returned untouched, so ordinary splits — and the shares stored on existing orders,
+ * recomputed on every edit — do not change.
+ *
+ * @param array<int, float> $lineTotals Gross line amounts, in order.
+ * @param array<int, float> $shares     Shares from gp247_allocate_discount(), same order.
+ * @return array<int, float> Shares with every value in [0, its line], same total.
+ *
+ * @aidlc-unit compat-foundation
+ * @aidlc-story US-CMP-002
+ * @aidlc-adr shop-admin_order-discount-pre-tax
+ */
+if (!function_exists('gp247_allocate_discount_bound_last') && !in_array('gp247_allocate_discount_bound_last', config('gp247_functions_except', []))) {
+    function gp247_allocate_discount_bound_last(array $lineTotals, array $shares)
+    {
+        $last = count($shares) - 1;
+        $lastAmount = round((float) $lineTotals[$last], 2);
+        $remainder = $shares[$last];
+        $bounded = min(max($remainder, 0.0), max($lastAmount, 0.0));
+        $pending = round($remainder - $bounded, 2);
+        if ($pending == 0.0) {
+            return $shares;
+        }
+
+        $shares[$last] = $bounded;
+        for ($index = $last - 1; $index >= 0 && $pending != 0.0; $index--) {
+            // Negative pending: the earlier lines took too much, give some back.
+            // Positive pending: they took too little, fill the room they have left.
+            $move = $pending < 0
+                ? -min($shares[$index], -$pending)
+                : min(max(round((float) $lineTotals[$index], 2) - $shares[$index], 0.0), $pending);
+            $shares[$index] = round($shares[$index] + $move, 2);
+            $pending = round($pending - $move, 2);
         }
 
         return $shares;

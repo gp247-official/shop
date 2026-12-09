@@ -431,6 +431,9 @@ class ShopCurrency extends Model
      *
      * Let r = the NEW base's current exchange_rate (units of NEW per 1 OLD base
      * unit). In one transaction (NFR-AVAIL-rebase-atomicity):
+     *   0. Lock every shop_currency row (SELECT … FOR UPDATE), then read the base,
+     *      the target and r from those rows — concurrent rebases run one after
+     *      the other, so the catalog is never multiplied twice.
      *   1. Multiply the 4 base-denominated price columns by r (bulk UPDATE at the
      *      DB layer — never loads the catalog into PHP; RISK-TECH-rebase-bulk-price-update).
      *   2. Rescale every currency's exchange_rate by dividing by r.
@@ -439,12 +442,13 @@ class ShopCurrency extends Model
      *      to 1/r → perfect value preservation; a different value is a deliberate
      *      admin choice).
      *   4. Swap the is_base flag: NEW = 1, OLD = 0.
+     *   5. Refuse (roll back) when any rate ended up at 0 in decimal(16,6).
      * Order snapshots (shop_order*) are immutable and intentionally untouched.
      *
      * @param string $newBaseCode        Code of the currency to become the base; must be active and not already the base.
      * @param float  $newRateForOldBase  New exchange_rate for the outgoing base; must be finite, > 0 and != 1.
      * @return void
-     * @throws \InvalidArgumentException When no base is set, the target is missing/inactive/already base, or the rate is invalid.
+     * @throws \InvalidArgumentException When there is not exactly one base, the target is missing/inactive/already base, a rate is invalid, or a rate would round to zero; nothing is changed.
      *
      * @aidlc-unit compat-foundation
      * @aidlc-story US-CMP-base-currency-explicit
@@ -453,42 +457,33 @@ class ShopCurrency extends Model
      */
     public static function rebase(string $newBaseCode, float $newRateForOldBase): void
     {
-        $oldBase = self::where('is_base', 1)->first();
-        if ($oldBase === null) {
-            throw new \InvalidArgumentException('No base currency is set; cannot rebase.');
-        }
-
-        $newBase = self::where('code', $newBaseCode)->first();
-        if ($newBase === null) {
-            throw new \InvalidArgumentException('Target currency does not exist: ' . $newBaseCode);
-        }
-        if ($newBase->code === $oldBase->code) {
-            throw new \InvalidArgumentException('Target currency is already the base.');
-        }
-        if ((int) $newBase->status !== 1) {
-            throw new \InvalidArgumentException('Target currency must be active to become the base.');
-        }
-
         if (!is_finite($newRateForOldBase) || $newRateForOldBase <= 0 || $newRateForOldBase == 1.0) {
             throw new \InvalidArgumentException('The outgoing base must be given a real exchange rate (> 0 and != 1).');
         }
 
-        // r = current rate of the target currency, expressed in the OLD base unit.
-        $r = (float) $newBase->exchange_rate;
-        if (!is_finite($r) || $r <= 0) {
-            throw new \InvalidArgumentException('Target currency has an invalid exchange rate.');
-        }
-
-        // WHY sprintf('%.6F', ...) then interpolate into DB::raw: $r is a
-        // fully-controlled float (never user text) and this yields a plain decimal
-        // literal (no exponent, no locale comma) safe for bulk `col = col * r`.
-        // The scale matches the exchange_rate column's decimal(16,6).
-        $factor = self::sqlNumericLiteral($r);
-
         $connection = self::query()->getConnection();
         $prefix = GP247_DB_PREFIX;
 
-        $connection->transaction(function () use ($connection, $prefix, $factor, $r, $oldBase, $newBase, $newRateForOldBase) {
+        $connection->transaction(function () use ($connection, $prefix, $newBaseCode, $newRateForOldBase) {
+            // WHY read under a lock, inside the transaction: reading the base and the rate
+            // first and updating later let two requests (a double submit, or a rate edited
+            // at the same moment) both see the old base and multiply the catalog twice. With
+            // every currency row locked before anything is read, the second request waits,
+            // then finds the target already the base and is refused. Lock order is fixed —
+            // currencies by code, then the price tables — so two rebases cannot deadlock.
+            $rows = $connection->table($prefix . 'shop_currency')
+                ->select(['code', 'status', 'is_base', 'exchange_rate'])
+                ->orderBy('code')
+                ->lockForUpdate()
+                ->get();
+            [$oldBaseCode, $r] = self::rebasePlan($rows, $newBaseCode);
+
+            // WHY sprintf('%.6F', ...) then interpolate into DB::raw: $r is a
+            // fully-controlled float (never user text) and this yields a plain decimal
+            // literal (no exponent, no locale comma) safe for bulk `col = col * r`.
+            // The scale matches the exchange_rate column's decimal(16,6).
+            $factor = self::sqlNumericLiteral($r);
+
             // 1. Recompute the 4 base-denominated price columns × r at the DB layer.
             $connection->statement("UPDATE {$prefix}shop_product SET price = price * {$factor}, cost = cost * {$factor}");
             $connection->statement("UPDATE {$prefix}shop_product_attribute SET add_price = add_price * {$factor}");
@@ -502,16 +497,66 @@ class ShopCurrency extends Model
             //    real rate. 4. Swap the is_base flag. Query builder is used on
             //    purpose so the saving() guard does not reject the transient state.
             $connection->table($prefix . 'shop_currency')
-                ->where('code', $newBase->code)
+                ->where('code', $newBaseCode)
                 ->update(['exchange_rate' => 1, 'is_base' => 1]);
             $connection->table($prefix . 'shop_currency')
-                ->where('code', $oldBase->code)
+                ->where('code', $oldBaseCode)
                 ->update(['exchange_rate' => $newRateForOldBase, 'is_base' => 0]);
+
+            // WHY check after writing: decimal(16,6) rounds a very small rate divided by r
+            // (or a tiny rate given to the outgoing base) to 0, which would show every price
+            // as free in that currency. Throwing here rolls the whole rebase back.
+            if ($connection->table($prefix . 'shop_currency')->where('exchange_rate', '<=', 0)->exists()) {
+                throw new \InvalidArgumentException('A currency rate would round to zero after the rebase.');
+            }
         });
 
         // Live-request caches now hold pre-rebase base/rates — clear them so the
         // rest of the request (and the redirect that follows) reads fresh data.
         self::resetStaticCache();
+    }
+
+    /**
+     * Validate a rebase against the locked currency rows and return what it needs.
+     *
+     * @param \Illuminate\Support\Collection $rows        Every shop_currency row (code, status, is_base, exchange_rate), locked.
+     * @param string                          $newBaseCode Code of the currency to become the base.
+     * @return array{0: string, 1: float} The current base code and r, the target's current rate.
+     * @throws \InvalidArgumentException When there is not exactly one base, or the target is missing, inactive, already the base or has an invalid rate.
+     *
+     * @aidlc-unit compat-foundation
+     * @aidlc-story US-CMP-base-currency-explicit
+     * @aidlc-adr currency-rebase-value-preserving
+     */
+    private static function rebasePlan($rows, string $newBaseCode): array
+    {
+        $bases = $rows->filter(fn ($row) => (int) $row->is_base === 1);
+        if ($bases->isEmpty()) {
+            throw new \InvalidArgumentException('No base currency is set; cannot rebase.');
+        }
+        if ($bases->count() > 1) {
+            throw new \InvalidArgumentException('More than one currency is marked as the base; cannot rebase.');
+        }
+        $oldBaseCode = (string) $bases->first()->code;
+
+        $target = $rows->first(fn ($row) => $row->code === $newBaseCode);
+        if ($target === null) {
+            throw new \InvalidArgumentException('Target currency does not exist: ' . $newBaseCode);
+        }
+        if ($target->code === $oldBaseCode) {
+            throw new \InvalidArgumentException('Target currency is already the base.');
+        }
+        if ((int) $target->status !== 1) {
+            throw new \InvalidArgumentException('Target currency must be active to become the base.');
+        }
+
+        // r = current rate of the target currency, expressed in the OLD base unit.
+        $r = (float) $target->exchange_rate;
+        if (!is_finite($r) || $r <= 0) {
+            throw new \InvalidArgumentException('Target currency has an invalid exchange rate.');
+        }
+
+        return [$oldBaseCode, $r];
     }
 
     /**

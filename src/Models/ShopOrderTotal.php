@@ -128,38 +128,22 @@ class ShopOrderTotal extends Model
     
     /**
      * Process data order total
-     * @param  array      $objects  [description]
+     *
+     * Reads the cart lines of the checkout in progress, lets computeTotals() do the money,
+     * then adds the presentation (titles, formatted text, sort order).
+     *
+     * @param  array $objects Total rows returned by the shipping / total / fee methods.
      * Step 2
-     * @return [array]    order total after process
+     * @return array Order total rows after processing, sorted by position.
      */
     public static function processDataTotal(array $objects = [])
     {
-        $carts  = ShopCurrency::sumCartCheckout();
-        $subtotal = $carts['subTotal'];
-
-        // Tax is charged on what is left after the discount, not on the sticker price.
-        // Doing it the other way round — the behaviour this replaces — made the customer
-        // pay tax on money they never spent, and left shop_order.tax describing a price
-        // nobody was charged (audit F5, ADR shop-admin_order-discount-pre-tax D1/D4).
-        //
-        // Note what does NOT change for a percentage coupon: the total. (S+T)(1−r) and
-        // Σ Sᵢ(1−r)(1+tᵢ) are the same number, even across different rates. What changes
-        // is the tax figure — the one that goes on a tax return. A FIXED-amount coupon
-        // is the case where the customer genuinely pays less.
-        $discountValue = 0.0;
-        foreach ($objects as $object) {
-            if (is_array($object) && ($object['code'] ?? '') === 'discount') {
-                $discountValue += (float) $object['value'];
-            }
-        }
-        $shares = gp247_allocate_discount(
-            array_column($carts['lines'] ?? [], 'subtotal'),
-            $discountValue
-        );
-        $tax = 0.0;
-        foreach (($carts['lines'] ?? []) as $index => $line) {
-            $tax += round(((float) $line['subtotal'] - (float) ($shares[$index] ?? 0)) * (float) $line['rate'] / 100, 2);
-        }
+        $carts = ShopCurrency::sumCartCheckout();
+        $computed = self::computeTotals($carts['lines'] ?? [], $objects);
+        $objects = $computed['rows'];
+        $subtotal = $computed['subtotal'];
+        $tax = $computed['tax'];
+        $total = $computed['total'];
 
         //Set subtotal
         $arraySubtotal = [
@@ -179,23 +163,16 @@ class ShopOrderTotal extends Model
             'sort' => self::POSITION_TAX,
         ];
 
-        // set total value
-        // WHY signOf(): the sign comes from the SIGN_MAP contract, never from the
-        // stored value — every row carries a non-negative magnitude (D1/D2). A
-        // `received` row can only appear on a legacy order; it is skipped because
-        // a payment is not part of the document total (D3).
-        $total = $subtotal + $tax;
         foreach ($objects as $key => $object) {
             if (is_array($object) && $object) {
-                if ($object['code'] !== 'received') {
-                    $total += self::signOf($object['code']) * $object['value'];
-                }
                 // Presentation: a deducting line is shown with a minus even though the
                 // value stored and returned by the plugin is positive (D4). Done here,
                 // once, so every checkout/cart view that prints `text` agrees — and so a
-                // plugin author never has to think about the sign.
-                if (self::signOf($object['code']) < 0 && (float) $object['value'] != 0) {
-                    $objects[$key]['text'] = '-' . gp247_currency_render_symbol($object['value']);
+                // plugin author never has to think about the sign. Re-rendered from the
+                // value because computeTotals() may have capped it.
+                if (self::signOf($object['code']) < 0) {
+                    $objects[$key]['text'] = ((float) $object['value'] != 0 ? '-' : '')
+                        . gp247_currency_render_symbol((float) $object['value']);
                 }
             } else {
                 unset($objects[$key]);
@@ -225,6 +202,77 @@ class ShopOrderTotal extends Model
         });
 
         return $objects;
+    }
+
+    /**
+     * The money of an order document, from its lines and its total rows.
+     *
+     * Pure: no session, no database, no formatting — the storefront totals call it with
+     * the cart lines, and the shared test vectors are generated from it.
+     *
+     * The discount is capped at the goods before anything is summed: discount rows are
+     * applied in order, each limited to what is left of the subtotal, and the row carries
+     * the amount actually applied. That is the same cap the admin screens and the saved
+     * order apply (ShopOrder::reallocateDiscountAndTax), so the total a customer sees at
+     * checkout is the total that gets stored, and it can never go below zero — every other
+     * row is a non-negative magnitude (D1). Shipping and fees are still charged. Capping
+     * the total instead would leave a ledger that no longer adds up.
+     *
+     * Tax is charged on what is left after the discount, not on the sticker price.
+     * Doing it the other way round made the customer pay tax on money they never spent,
+     * and left shop_order.tax describing a price nobody was charged (ADR
+     * shop-admin_order-discount-pre-tax D1/D4). For a percentage coupon the total does
+     * not change — (S+T)(1−r) equals Σ Sᵢ(1−r)(1+tᵢ) even across rates — only the tax
+     * figure does; a FIXED-amount coupon is where the customer genuinely pays less.
+     *
+     * @param array<int, array{subtotal: float|int|string, rate: float|int|string}> $lines Cart lines (gross amount, tax rate %).
+     * @param array<int, mixed> $rows Total rows from the shipping / total / fee methods (`code`, positive `value`).
+     * @return array{subtotal: float, tax: float, total: float, rows: array<int, mixed>} Sums, and the rows with discounts capped.
+     *
+     * @aidlc-unit compat-foundation
+     * @aidlc-story US-CMP-002
+     * @aidlc-story US-SADM-money-sign-convention
+     * @aidlc-adr shop-admin_money-sign-convention
+     * @aidlc-adr shop-admin_order-discount-pre-tax
+     */
+    public static function computeTotals(array $lines, array $rows): array
+    {
+        $subtotal = 0.0;
+        foreach ($lines as $line) {
+            $subtotal += (float) $line['subtotal'];
+        }
+
+        $room = max($subtotal, 0.0);
+        $discountValue = 0.0;
+        foreach ($rows as $key => $row) {
+            if (is_array($row) && ($row['code'] ?? '') === 'discount') {
+                $applied = min(max((float) $row['value'], 0.0), $room);
+                if ($applied != (float) $row['value']) {
+                    $rows[$key]['value'] = $applied;
+                }
+                $room -= $applied;
+                $discountValue += $applied;
+            }
+        }
+
+        $shares = gp247_allocate_discount(array_column($lines, 'subtotal'), $discountValue);
+        $tax = 0.0;
+        foreach (array_values($lines) as $index => $line) {
+            $tax += round(((float) $line['subtotal'] - (float) ($shares[$index] ?? 0)) * (float) $line['rate'] / 100, 2);
+        }
+
+        // WHY signOf(): the sign comes from the SIGN_MAP contract, never from the
+        // stored value — every row carries a non-negative magnitude (D1/D2). A
+        // `received` row can only appear on a legacy order; it is skipped because
+        // a payment is not part of the document total (D3).
+        $total = $subtotal + $tax;
+        foreach ($rows as $row) {
+            if (is_array($row) && $row && $row['code'] !== 'received') {
+                $total += self::signOf($row['code']) * $row['value'];
+            }
+        }
+
+        return ['subtotal' => $subtotal, 'tax' => $tax, 'total' => $total, 'rows' => $rows];
     }
 
     /**

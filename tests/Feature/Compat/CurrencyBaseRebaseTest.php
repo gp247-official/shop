@@ -267,6 +267,108 @@ class CurrencyBaseRebaseTest extends TestCase
         $this->assertEqualsWithDelta(10.0, (float) ShopProduct::find($product->id)->price, 1e-9);
     }
 
+    /**
+     * Create a product with a known price, used to prove a refused rebase changes nothing.
+     *
+     * @param float $price Base-currency price.
+     * @return ShopProduct
+     */
+    private function makeProduct(float $price): ShopProduct
+    {
+        return ShopProduct::create([
+            'sku' => 'ZZ-GUARD-' . uniqid(),
+            'alias' => 'zz-guard-' . uniqid(),
+            'price' => $price,
+            'stock' => 100,
+            'status' => 1,
+            'kind' => 0,
+        ]);
+    }
+
+    public function test_rebase_refuses_when_two_currencies_are_marked_as_base_and_changes_nothing(): void
+    {
+        $this->clearBaseFlag();
+        $this->makeCurrency(['name' => 'ZZ Base A', 'code' => 'ZBA', 'exchange_rate' => 1, 'is_base' => 1]);
+        $this->makeCurrency(['name' => 'ZZ Base B', 'code' => 'ZBB', 'exchange_rate' => 1, 'is_base' => 1]);
+        $this->makeCurrency(['name' => 'ZZ Target', 'code' => 'ZTG', 'exchange_rate' => 25000]);
+        $product = $this->makeProduct(10);
+
+        try {
+            ShopCurrency::rebase('ZTG', 0.00004);
+            $this->fail('Expected an InvalidArgumentException when two currencies are marked as base.');
+        } catch (\InvalidArgumentException $e) {
+            // expected
+        }
+
+        $this->assertEqualsWithDelta(10.0, (float) ShopProduct::find($product->id)->price, 1e-9);
+        $this->assertEqualsWithDelta(25000.0, (float) ShopCurrency::where('code', 'ZTG')->value('exchange_rate'), 1e-9);
+        $this->assertSame(0, (int) ShopCurrency::where('code', 'ZTG')->value('is_base'));
+    }
+
+    public function test_rebase_refuses_when_a_rate_would_round_to_zero_and_changes_nothing(): void
+    {
+        $this->clearBaseFlag();
+        $this->makeCurrency(['name' => 'ZZ Old Base', 'code' => 'ZOB6', 'exchange_rate' => 1, 'is_base' => 1]);
+        $this->makeCurrency(['name' => 'ZZ New Base', 'code' => 'ZNB6', 'exchange_rate' => 25000]);
+        // 0.000001 / 25000 is far below the 6 decimals of decimal(16,6): it would be stored as 0.
+        $this->makeCurrency(['name' => 'ZZ Tiny', 'code' => 'ZTNY', 'exchange_rate' => 0.000001]);
+        $product = $this->makeProduct(10);
+
+        try {
+            ShopCurrency::rebase('ZNB6', 0.00004);
+            $this->fail('Expected an InvalidArgumentException when a rate would round to zero.');
+        } catch (\InvalidArgumentException $e) {
+            // expected
+        }
+
+        $this->assertEqualsWithDelta(10.0, (float) ShopProduct::find($product->id)->price, 1e-9);
+        $this->assertEqualsWithDelta(0.000001, (float) ShopCurrency::where('code', 'ZTNY')->value('exchange_rate'), 1e-12);
+        $this->assertSame('ZOB6', ShopCurrency::getBaseCode());
+    }
+
+    public function test_rebase_reads_and_locks_the_currencies_inside_its_own_transaction(): void
+    {
+        $this->clearBaseFlag();
+        $this->makeCurrency(['name' => 'ZZ Old Base', 'code' => 'ZOB7', 'exchange_rate' => 1, 'is_base' => 1]);
+        $this->makeCurrency(['name' => 'ZZ New Base', 'code' => 'ZNB7', 'exchange_rate' => 25000]);
+
+        $connection = DB::connection(GP247_DB_CONNECTION);
+        $outerLevel = $connection->transactionLevel();
+        $reads = [];
+        $connection->listen(function ($query) use (&$reads, $connection) {
+            $sql = strtolower($query->sql);
+            if (str_starts_with(ltrim($sql), 'select') && str_contains($sql, 'shop_currency')) {
+                $reads[] = ['sql' => $sql, 'level' => $connection->transactionLevel()];
+            }
+        });
+
+        ShopCurrency::rebase('ZNB7', 0.00004);
+
+        $this->assertNotEmpty($reads, 'rebase() must read the currency rows');
+        foreach ($reads as $read) {
+            $this->assertGreaterThan($outerLevel, $read['level'], 'read outside the rebase transaction: ' . $read['sql']);
+        }
+        $this->assertStringContainsString('for update', $reads[0]['sql'], 'the first read must lock the currency rows');
+    }
+
+    public function test_submitting_the_same_rebase_twice_scales_prices_once(): void
+    {
+        $this->clearBaseFlag();
+        $this->makeCurrency(['name' => 'ZZ Old Base', 'code' => 'ZOB8', 'exchange_rate' => 1, 'is_base' => 1]);
+        $this->makeCurrency(['name' => 'ZZ New Base', 'code' => 'ZNB8', 'exchange_rate' => 25000]);
+        $product = $this->makeProduct(10);
+
+        ShopCurrency::rebase('ZNB8', 0.00004);
+        try {
+            ShopCurrency::rebase('ZNB8', 0.00004);
+            $this->fail('Expected the second identical rebase to be refused.');
+        } catch (\InvalidArgumentException $e) {
+            // expected
+        }
+
+        $this->assertEqualsWithDelta(250000.0, (float) ShopProduct::find($product->id)->price, 1e-6);
+    }
+
     public function test_upgrade_migration_is_idempotent_and_keeps_the_column(): void
     {
         // A fresh test DB already ships is_base from create-tables, so a guarded
