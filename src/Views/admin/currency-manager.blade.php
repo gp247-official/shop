@@ -4,6 +4,7 @@
 
     @aidlc-unit shop-admin
     @aidlc-story US-SADM-005
+    @aidlc-story US-SADM-currency-rebase-ui
     @aidlc-adr ADR-005, ADR-006, ADR-007
 
     Variables: $rows (ShopCurrency paginator); $form, $editingId, $sortField, $sortDir.
@@ -15,12 +16,21 @@
         <x-slot:actions>
             <x-gp247::form-new-button :editing="$editingId" data-testid="admin-currency-form-new" />
         </x-slot:actions>
+        {{-- The base currency: display settings are editable; code, rate and status are
+             locked here and ignored by CurrencyManager::persist(). --}}
+        @php
+            $isBase = $editingId && !empty($form['is_base']);
+            $lockedClass = $isBase ? 'disabled:opacity-50 disabled:cursor-not-allowed' : '';
+        @endphp
         <form wire:submit="save" class="space-y-4">
+            @if ($isBase)
+                <x-gp247::alert type="info" data-testid="shop-admin-currency-base-notice">{{ gp247_language_render('admin.currency.base_edit_notice') }}</x-gp247::alert>
+            @endif
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <x-gp247::input :label="gp247_language_render('admin.currency.name')" name="name"
                     wire:model="form.name" :error="$errors->first('form.name')" required />
                 <x-gp247::input :label="gp247_language_render('admin.currency.code')" name="code"
-                    wire:model="form.code" :error="$errors->first('form.code')" required />
+                    wire:model="form.code" :error="$errors->first('form.code')" required :disabled="$isBase" class="{{ $lockedClass }}" />
             </div>
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <x-gp247::input :label="gp247_language_render('admin.currency.symbol')" name="symbol"
@@ -31,9 +41,10 @@
                      server validation (numeric, gt:0) enforces correctness.
                      ADR compat-foundation_exchange-rate-precision / US-CMP-exchange-rate-precision. --}}
                 <x-gp247::input type="number" step="any" :label="gp247_language_render('admin.currency.exchange_rate')"
-                    name="exchange_rate" wire:model="form.exchange_rate" :error="$errors->first('form.exchange_rate')" required />
+                    name="exchange_rate" wire:model="form.exchange_rate" :error="$errors->first('form.exchange_rate')" required :disabled="$isBase" class="{{ $lockedClass }}" />
                 <x-gp247::input type="number" min="0" max="8" :label="gp247_language_render('admin.currency.precision')"
-                    name="precision" wire:model="form.precision" :error="$errors->first('form.precision')" required />
+                    name="precision" wire:model="form.precision" :error="$errors->first('form.precision')"
+                    :help="$isBase ? gp247_language_render('admin.currency.base_precision_help') : null" required />
             </div>
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div class="space-y-1">
@@ -50,7 +61,7 @@
                 <x-gp247::input type="number" min="0" :label="gp247_language_render('admin.sort')"
                     name="sort" wire:model="form.sort" :error="$errors->first('form.sort')" required />
             </div>
-            <x-gp247::checkbox :label="gp247_language_render('admin.active')" wire:model="form.status" value="1" />
+            <x-gp247::checkbox :label="gp247_language_render('admin.active')" wire:model="form.status" value="1" :disabled="$isBase" />
             <div class="flex items-center justify-end border-t border-gray-200 pt-4 dark:border-gray-700">
                 <x-gp247::button type="submit" wire:loading.attr="disabled">
                     <i class="fas fa-save"></i> {{ gp247_language_render($editingId ? 'admin.update' : 'admin.submit') }}
@@ -99,13 +110,13 @@
                     <td class="px-4 py-3"><x-gp247::badge :color="$row->status ? 'green' : 'gray'">{{ $row->status ? gp247_language_render('admin.active') : gp247_language_render('admin.inactive') }}</x-gp247::badge></td>
                     <td class="px-4 py-3">
                         <div class="flex items-center justify-end gap-1">
-                            {{-- Base currency is edit/delete-locked (changed only via "Change base"). --}}
+                            <x-gp247::button size="sm" variant="ghost" wire:click="editRow('{{ $row->id }}')" data-testid="admin-currency-list-edit"><i class="fas fa-edit"></i></x-gp247::button>
+                            {{-- The base currency cannot be deleted: every price is stored in it. --}}
                             @if ($row->is_base)
-                                <span class="inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500" title="{{ gp247_language_render('admin.currency.base_locked') }}">
+                                <span class="inline-flex items-center px-3 text-xs text-gray-400 dark:text-gray-500" title="{{ gp247_language_render('admin.currency.delete_blocked_base') }}" data-testid="shop-admin-currency-base-delete-lock">
                                     <i class="fas fa-lock"></i>
                                 </span>
                             @else
-                                <x-gp247::button size="sm" variant="ghost" wire:click="editRow('{{ $row->id }}')" data-testid="admin-currency-list-edit"><i class="fas fa-edit"></i></x-gp247::button>
                                 <x-gp247::button size="sm" variant="ghost" wire:click="delete('{{ $row->id }}')" wire:confirm="{{ gp247_language_render('action.delete_confirm') }}"><i class="fas fa-trash-alt text-red-600"></i></x-gp247::button>
                             @endif
                         </div>

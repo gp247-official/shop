@@ -464,8 +464,10 @@ class DataShopLanguageSeeder extends Seeder
                 ['code' => 'admin.currency.delete_blocked_base','text' => 'Cannot delete: this is the base currency. Change the base first.','position' => 'admin.currency','location' => 'en'],
                 ['code' => 'admin.currency.base_label','text' => 'Cơ sở','position' => 'admin.currency','location' => 'vi'],
                 ['code' => 'admin.currency.base_label','text' => 'Base','position' => 'admin.currency','location' => 'en'],
-                ['code' => 'admin.currency.base_locked','text' => 'Đồng tiền cơ sở không thể sửa hoặc xóa. Dùng "Đổi đồng cơ sở" để thay đổi.','position' => 'admin.currency','location' => 'vi'],
-                ['code' => 'admin.currency.base_locked','text' => 'The base currency cannot be edited or deleted. Use "Change base" to change it.','position' => 'admin.currency','location' => 'en'],
+                ['code' => 'admin.currency.base_edit_notice','text' => 'Đây là đồng tiền cơ sở: mọi giá sản phẩm được lưu theo đồng này nên không sửa được mã, tỉ giá và trạng thái. Muốn chuyển sang đồng khác, dùng nút "Đổi đồng cơ sở".','position' => 'admin.currency','location' => 'vi'],
+                ['code' => 'admin.currency.base_edit_notice','text' => 'This is the base currency: every product price is stored in it, so its code, exchange rate and status cannot be edited. To move to another currency, use "Change base".','position' => 'admin.currency','location' => 'en'],
+                ['code' => 'admin.currency.base_precision_help','text' => 'Số này còn dùng để làm tròn tiền khi thanh toán và tính phí vận chuyển.','position' => 'admin.currency','location' => 'vi'],
+                ['code' => 'admin.currency.base_precision_help','text' => 'Also used to round amounts at payment and in shipping fees.','position' => 'admin.currency','location' => 'en'],
                 // Order history: who made the change. The id was always stored; these
                 // label the case where nothing did it but the system itself.
                 ['code' => 'admin.order.history_actor_system','text' => 'Hệ thống','position' => 'admin.order','location' => 'vi'],

@@ -12,8 +12,9 @@ use GP247\Shop\Tests\TestCase;
 /**
  * Shop-admin Currency screen behaviour for the explicit base + rebase flow
  * (US-SADM-currency-rebase-ui, US-CMP-base-currency-explicit):
- *   - the base currency is edit-locked in the Livewire layer, both via the inline
- *     Edit action (editRow) and when an edit form is reached directly by URL (save);
+ *   - the base currency can be edited, except its code, rate and status: those are
+ *     disabled in the form and ignored by the server, also when the base changed
+ *     while the form was open; it cannot be deleted;
  *   - picking a rebase target pre-fills the outgoing base's new rate with the
  *     value-preserving suggestion 1/rate(target), as a plain decimal;
  *   - rebase() requires the explicit confirmation and a real (>0, !=1) outgoing
@@ -67,32 +68,187 @@ class CurrencyBaseUiTest extends TestCase
         ], $overrides));
     }
 
-    public function test_edit_row_is_blocked_for_the_base_currency(): void
+    public function test_the_base_currency_opens_in_the_edit_form_with_its_locked_fields_disabled(): void
     {
         $this->asUser(slugs: ['admin_currency']);
         $this->clearBaseFlag();
         $base = $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBU1', 'exchange_rate' => 1, 'is_base' => 1]);
 
-        Livewire::test(CurrencyManager::class)
+        $html = Livewire::test(CurrencyManager::class)
             ->call('editRow', $base->id)
-            ->assertDispatched('notify', type: 'error')
-            ->assertSet('editingId', null);
+            ->assertSet('editingId', (string) $base->id)
+            ->assertSet('form.name', 'ZZ Base')
+            ->assertSee('data-testid="shop-admin-currency-base-notice"', false)
+            ->html();
+
+        foreach (['form.code', 'form.exchange_rate', 'form.status'] as $field) {
+            $this->assertTrue($this->isDisabled($html, $field), "$field must be disabled for the base currency");
+        }
+        foreach (['form.name', 'form.symbol', 'form.precision', 'form.symbol_first', 'form.thousands', 'form.sort'] as $field) {
+            $this->assertFalse($this->isDisabled($html, $field), "$field must stay editable for the base currency");
+        }
     }
 
-    public function test_save_is_blocked_for_the_base_reached_by_url(): void
+    public function test_another_currency_keeps_every_field_editable(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        $this->clearBaseFlag();
+        $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBU8', 'exchange_rate' => 1, 'is_base' => 1]);
+        $other = $this->makeCurrency(['name' => 'ZZ Other', 'code' => 'ZOT8', 'exchange_rate' => 5]);
+
+        $html = Livewire::test(CurrencyManager::class)
+            ->call('editRow', $other->id)
+            ->assertDontSee('data-testid="shop-admin-currency-base-notice"', false)
+            ->html();
+
+        foreach (['form.code', 'form.exchange_rate', 'form.status'] as $field) {
+            $this->assertFalse($this->isDisabled($html, $field), "$field must stay editable for a non-base currency");
+        }
+    }
+
+    public function test_the_display_settings_of_the_base_currency_can_be_changed(): void
     {
         $this->asUser(slugs: ['admin_currency']);
         $this->clearBaseFlag();
         $base = $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBU2', 'exchange_rate' => 1, 'is_base' => 1]);
 
-        // Mounting with the id fills the base into the form (deep link). The save
-        // guard must still refuse to persist a change to the base.
         Livewire::test(CurrencyManager::class, ['id' => (string) $base->id])
             ->set('form.name', 'ZZ Base Renamed')
+            ->set('form.symbol', 'zb')
+            ->set('form.symbol_first', 1)
+            ->set('form.thousands', '.')
+            ->set('form.precision', 0)
+            ->set('form.sort', 7)
             ->call('save')
+            ->assertHasNoErrors()
+            ->assertDispatched('notify', type: 'success');
+
+        $saved = ShopCurrency::find($base->id);
+        $this->assertSame('ZZ Base Renamed', $saved->name);
+        $this->assertSame('zb', $saved->symbol);
+        $this->assertSame(1, (int) $saved->symbol_first);
+        $this->assertSame('.', $saved->thousands);
+        $this->assertSame(0, (int) $saved->precision);
+        $this->assertSame(7, (int) $saved->sort);
+        $this->assertBaseInvariant($saved, 'ZBU2');
+    }
+
+    public function test_code_rate_and_status_sent_for_the_base_currency_are_ignored(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        $this->clearBaseFlag();
+        $base = $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBU9', 'exchange_rate' => 1, 'is_base' => 1]);
+
+        // Disabled inputs are only a hint to the browser: send the values anyway, and
+        // claim the record is not the base.
+        Livewire::test(CurrencyManager::class, ['id' => (string) $base->id])
+            ->set('form.is_base', false)
+            ->set('form.name', 'ZZ Base Renamed')
+            ->set('form.code', 'ZHACK')
+            ->set('form.exchange_rate', 5)
+            ->set('form.status', 0)
+            ->call('save')
+            ->assertHasNoErrors()
+            // The form shows what is stored, not what was sent.
+            ->assertSet('form.code', 'ZBU9')
+            ->assertSet('form.exchange_rate', 1.0);
+
+        $saved = ShopCurrency::find($base->id);
+        $this->assertSame('ZZ Base Renamed', $saved->name);
+        $this->assertBaseInvariant($saved, 'ZBU9');
+    }
+
+    public function test_a_form_opened_before_the_base_changed_does_not_overwrite_the_new_rate(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        $this->clearBaseFlag();
+        $old = $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBUA', 'exchange_rate' => 1, 'is_base' => 1]);
+        $this->makeCurrency(['name' => 'ZZ Target', 'code' => 'ZTGA', 'exchange_rate' => 25000]);
+
+        $form = Livewire::test(CurrencyManager::class, ['id' => (string) $old->id]);
+        // Another administrator changes the base while the form is open.
+        ShopCurrency::rebase('ZTGA', 0.00004);
+
+        $form->set('form.name', 'ZZ Old Base')->call('save')->assertHasNoErrors();
+
+        $saved = ShopCurrency::find($old->id);
+        $this->assertSame('ZZ Old Base', $saved->name);
+        $this->assertEqualsWithDelta(0.00004, (float) $saved->exchange_rate, 1e-9);
+        $this->assertSame('ZTGA', ShopCurrency::getBaseCode());
+    }
+
+    public function test_marking_a_currency_as_base_from_the_form_has_no_effect(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        $this->clearBaseFlag();
+        $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBUB', 'exchange_rate' => 1, 'is_base' => 1]);
+        $other = $this->makeCurrency(['name' => 'ZZ Other', 'code' => 'ZOTB', 'exchange_rate' => 5]);
+
+        Livewire::test(CurrencyManager::class, ['id' => (string) $other->id])
+            ->set('form.is_base', true)
+            ->call('save');
+        Livewire::test(CurrencyManager::class)
+            ->set('form', ['name' => 'ZZ New', 'code' => 'ZNWB', 'symbol' => '$', 'exchange_rate' => 3, 'precision' => 2,
+                'symbol_first' => 0, 'thousands' => ',', 'status' => 1, 'sort' => 0, 'is_base' => true])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(['ZBUB'], ShopCurrency::where('is_base', 1)->pluck('code')->all());
+        $this->assertEqualsWithDelta(5.0, (float) ShopCurrency::find($other->id)->exchange_rate, 1e-9);
+        $this->assertEqualsWithDelta(3.0, (float) ShopCurrency::where('code', 'ZNWB')->value('exchange_rate'), 1e-9);
+    }
+
+    public function test_the_base_currency_still_cannot_be_deleted(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        $this->clearBaseFlag();
+        $base = $this->makeCurrency(['name' => 'ZZ Base', 'code' => 'ZBUC', 'exchange_rate' => 1, 'is_base' => 1]);
+
+        Livewire::test(CurrencyManager::class)
+            ->set('keyword', 'ZBUC')
+            ->assertSee('data-testid="shop-admin-currency-base-delete-lock"', false)
+            ->assertSee("editRow('{$base->id}')", false)
+            ->assertDontSee("delete('{$base->id}')", false)
+            ->call('delete', $base->id)
             ->assertDispatched('notify', type: 'error');
 
-        $this->assertSame('ZZ Base', ShopCurrency::find($base->id)->name);
+        $this->assertNotNull(ShopCurrency::find($base->id));
+    }
+
+    /**
+     * Whether the control bound to a form field is rendered disabled.
+     *
+     * @param string $html  Rendered component.
+     * @param string $field Livewire property the control is bound to.
+     * @return bool
+     */
+    private function isDisabled(string $html, string $field): bool
+    {
+        $dom = new \DOMDocument();
+        @$dom->loadHTML('<?xml encoding="UTF-8">' . $html);
+        foreach (['input', 'select'] as $tag) {
+            foreach ($dom->getElementsByTagName($tag) as $node) {
+                if ($node->getAttribute('wire:model') === $field) {
+                    return $node->hasAttribute('disabled');
+                }
+            }
+        }
+        $this->fail("No control is bound to $field");
+    }
+
+    /**
+     * Assert the record is still the one base currency with its invariant values.
+     *
+     * @param ShopCurrency $currency Reloaded record.
+     * @param string       $code     Code it must still have.
+     * @return void
+     */
+    private function assertBaseInvariant(ShopCurrency $currency, string $code): void
+    {
+        $this->assertSame($code, $currency->code);
+        $this->assertSame(1.0, (float) $currency->exchange_rate);
+        $this->assertSame(1, (int) $currency->status);
+        $this->assertSame([$code], ShopCurrency::where('is_base', 1)->pluck('code')->all());
     }
 
     public function test_selecting_a_target_suggests_the_inverse_rate(): void

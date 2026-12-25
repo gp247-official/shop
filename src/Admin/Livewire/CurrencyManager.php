@@ -128,11 +128,14 @@ class CurrencyManager extends ResourcePanel
     {
         return [
             'name' => '', 'code' => '', 'symbol' => '', 'exchange_rate' => 1,
-            'precision' => 2, 'symbol_first' => 0, 'thousands' => ',', 'status' => 1, 'sort' => 0,
+            'precision' => 2, 'symbol_first' => 0, 'thousands' => ',', 'status' => 1, 'sort' => 0, 'is_base' => false,
         ];
     }
 
     /**
+     * `is_base` is not an editable field: it tells the view which inputs to disable
+     * and persist() that the form was opened on the base currency.
+     *
      * @param ShopCurrency $model
      * @return array<string, mixed>
      */
@@ -148,6 +151,7 @@ class CurrencyManager extends ResourcePanel
             'thousands' => (string) $model->thousands,
             'status' => (int) $model->status,
             'sort' => (int) $model->sort,
+            'is_base' => (bool) $model->is_base,
         ];
     }
 
@@ -190,8 +194,16 @@ class CurrencyManager extends ResourcePanel
     }
 
     /**
+     * Write the form. The base currency keeps its code, rate and status whatever the
+     * browser sends: orders and stores refer to the code, and every other rate is
+     * measured against the base (rate 1, always active). `is_base` itself is never
+     * written here — only ShopCurrency::rebase() moves it.
+     *
      * @param array<string, mixed> $data
      * @return void
+     *
+     * @aidlc-story US-SADM-currency-rebase-ui
+     * @aidlc-adr currency-rebase-value-preserving
      */
     protected function persist(array $data): void
     {
@@ -208,7 +220,14 @@ class CurrencyManager extends ResourcePanel
         ];
 
         if ($this->editingId !== null) {
-            ShopCurrency::findOrFail($this->editingId)->update($attributes);
+            $currency = ShopCurrency::findOrFail($this->editingId);
+            // WHY also the form's own flag: if the base was changed while this form was
+            // open, the record is no longer the base but the form still holds rate 1;
+            // writing it would undo the rate the rebase has just computed.
+            if ((bool) $currency->is_base || !empty($data['is_base'])) {
+                unset($attributes['code'], $attributes['exchange_rate'], $attributes['status']);
+            }
+            $currency->update($attributes);
         } else {
             $created = ShopCurrency::create($attributes);
             // ResourcePanel create contract: expose the new id so save() edits it in place.
@@ -257,56 +276,6 @@ class CurrencyManager extends ResourcePanel
         }
 
         parent::delete($id);
-    }
-
-    /**
-     * Load a record into the edit form, but never the base currency: the base is
-     * locked from editing (its rate/status are invariant and it is changed only
-     * via the rebase flow). Mirrors the hidden Edit control in the list; the model
-     * saving() guard is the deeper backstop.
-     *
-     * @param int|string $id
-     * @return void
-     *
-     * @aidlc-unit shop-admin
-     * @aidlc-story US-CMP-base-currency-explicit
-     * @aidlc-adr currency-base-system-scope
-     */
-    public function editRow($id): void
-    {
-        $model = $this->baseQuery()->find($id);
-        if ($model !== null && (bool) $model->is_base === true) {
-            $this->notify('error', gp247_language_render('admin.currency.base_locked'));
-
-            return;
-        }
-
-        parent::editRow($id);
-    }
-
-    /**
-     * Persist the form, but refuse to save changes to the base currency even when
-     * an edit form was reached directly by URL — the base is edit-locked (only the
-     * rebase flow may change it). Non-base saves proceed unchanged.
-     *
-     * @return void
-     *
-     * @aidlc-unit shop-admin
-     * @aidlc-story US-CMP-base-currency-explicit
-     * @aidlc-adr currency-base-system-scope
-     */
-    public function save(): void
-    {
-        if ($this->editingId !== null) {
-            $model = $this->baseQuery()->find($this->editingId);
-            if ($model !== null && (bool) $model->is_base === true) {
-                $this->notify('error', gp247_language_render('admin.currency.base_locked'));
-
-                return;
-            }
-        }
-
-        parent::save();
     }
 
     /**
