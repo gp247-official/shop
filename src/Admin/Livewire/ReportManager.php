@@ -14,7 +14,8 @@ use Illuminate\Contracts\View\View;
  * KPIs, order-trend charts (reusing the core pure-SVG partial — ADR-004) and a
  * top-products-by-sold table. Reuses the existing stat sources (AdminOrder /
  * AdminProduct / AdminCustomer); the domain is untouched (MC-008). Gated by
- * `admin_report`.
+ * `admin_report`. Every figure follows one rule: a store sees its own data, the root
+ * store sees all stores (US-SADM-store-boundaries).
  *
  * @aidlc-unit shop-admin
  * @aidlc-story US-SADM-006
@@ -39,7 +40,7 @@ class ReportManager extends GP247AdminComponent
      */
     public function totalOrders(): int
     {
-        return (int) AdminOrder::getTotalOrder();
+        return (int) AdminOrder::getTotalOrder($this->storeId());
     }
 
     /**
@@ -47,7 +48,7 @@ class ReportManager extends GP247AdminComponent
      */
     public function totalProducts(): int
     {
-        return (int) AdminProduct::getTotalProduct();
+        return (int) AdminProduct::getTotalProduct($this->storeId());
     }
 
     /**
@@ -55,7 +56,7 @@ class ReportManager extends GP247AdminComponent
      */
     public function totalCustomers(): int
     {
-        return (int) AdminCustomer::getTotalCustomer();
+        return (int) AdminCustomer::getTotalCustomer($this->storeId());
     }
 
     /**
@@ -63,7 +64,7 @@ class ReportManager extends GP247AdminComponent
      */
     public function newOrders(): int
     {
-        return (int) AdminOrder::getCountOrderNew();
+        return (int) AdminOrder::getCountOrderNew($this->storeId());
     }
 
     /**
@@ -85,8 +86,12 @@ class ReportManager extends GP247AdminComponent
     {
         $storeId = $this->storeId();
 
-        // WHY: 1-1 ownership — filter by the product's scalar store_id column.
-        return ShopProduct::where('store_id', $storeId)
+        $root = (string) (defined('GP247_STORE_ID_ROOT') ? GP247_STORE_ID_ROOT : 1);
+
+        // WHY: 1-1 ownership — filter by the product's scalar store_id column. The root store
+        // stands for every store, like the other figures of this screen.
+        return ShopProduct::query()
+            ->when((string) $storeId !== $root, fn ($q) => $q->where('store_id', $storeId))
             ->orderBy('sold', 'desc')
             ->limit(10)
             ->get()

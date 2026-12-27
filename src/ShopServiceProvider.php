@@ -262,7 +262,6 @@ class ShopServiceProvider extends ServiceProvider
                 'image/pjpeg',
                 'image/png',
                 'image/gif',
-                'image/svg+xml',
                 'image/webp',
             ],
         ];

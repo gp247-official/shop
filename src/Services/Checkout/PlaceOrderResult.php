@@ -22,13 +22,15 @@ final class PlaceOrderResult
     public const INPUT_EMPTY         = 'input_empty';
     public const INVALID_QUANTITY    = 'invalid_quantity';
     public const SHIPPING_UNQUOTABLE = 'shipping_unquotable';
+    public const METHOD_UNAVAILABLE  = 'method_unavailable';
+    public const PRODUCT_UNAVAILABLE = 'product_unavailable';
     public const PRICE_CHANGED       = 'price_changed';
     public const CREATE_FAILED       = 'create_failed';
 
     /**
      * @param string $status  One of the constants above.
      * @param mixed  $orderId Order id when placed or replayed, else null.
-     * @param string $message Error message of the order writer (CREATE_FAILED only).
+     * @param string $message What to tell the customer (CREATE_FAILED, PRODUCT_UNAVAILABLE).
      */
     private function __construct(
         public readonly string $status,
@@ -63,7 +65,7 @@ final class PlaceOrderResult
      * The submit was refused.
      *
      * @param string $status  One of the refusal constants.
-     * @param string $message Detail for CREATE_FAILED.
+     * @param string $message Detail for CREATE_FAILED and PRODUCT_UNAVAILABLE.
      * @return self
      */
     public static function refused(string $status, string $message = ''): self

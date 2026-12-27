@@ -5,6 +5,7 @@ namespace GP247\Shop\Front\Livewire;
 use GP247\Front\Livewire\BaseFrontComponent;
 use GP247\Shop\Front\Livewire\Concerns\AddsProductToCart;
 use GP247\Shop\Models\ShopProduct;
+use GP247\Shop\Services\CartItem;
 use GP247\Shop\Services\CartService;
 
 /**
@@ -128,6 +129,12 @@ class CartManager extends BaseFrontComponent
         // guard — enforce product_qty_decimal (ADR-016) here instead.
         if ($qty > 0 && !gp247_qty_decimal_enabled() && (float) $qty != floor((float) $qty)) {
             $this->errorMessage = gp247_language_render('cart.qty_must_be_whole_number');
+            $this->dispatch('cart-error', message: $this->errorMessage);
+            return;
+        }
+
+        if ($qty > CartItem::MAX_QUANTITY) {
+            $this->errorMessage = gp247_language_render('cart.have_error');
             $this->dispatch('cart-error', message: $this->errorMessage);
             return;
         }

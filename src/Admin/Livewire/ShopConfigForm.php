@@ -42,7 +42,8 @@ class ShopConfigForm extends GP247AdminComponent
     /** @var array<string, mixed> Config key => current value (bound via wire:model). */
     public array $values = [];
 
-    /** @var string Active admin store id (store-scoped configs target this). */
+    /** @var string Active admin store id (store-scoped configs target this); never taken from the browser. */
+    #[Locked]
     public string $storeId = '';
 
     /**

@@ -851,9 +851,29 @@ class ShopOrder extends Model
                 }
             }
 
-            $return = ['error' => 1, 'msg' => $e->getMessage()];
+            $return = ['error' => 1, 'msg' => $this->createErrorMessage($e)];
         }
         return $return;
+    }
+
+    /**
+     * What the shopper reads when the order could not be written. A refusal raised by the shop
+     * or a plugin (out of stock, quota) is meant for them; a database or programming error is
+     * not — its text names the server, the database and the query — so it is logged instead.
+     *
+     * @param \Throwable $e
+     * @return string
+     *
+     * @aidlc-story US-LW-checkout-server-verified
+     */
+    private function createErrorMessage(\Throwable $e): string
+    {
+        if (!$e instanceof \PDOException && !$e instanceof \Error && !$e instanceof \ErrorException) {
+            return $e->getMessage();
+        }
+        gp247_report('Order could not be created: ' . $e->getMessage());
+
+        return gp247_language_quickly('cart.order_create_failed', 'The order could not be placed. Please check your details and try again.');
     }
 
     /**

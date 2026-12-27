@@ -632,7 +632,10 @@ class AdminOrderController extends RootAdminController
     public function invoice()
     {
         $orderId = request('order_id') ?? null;
-        $order = AdminOrder::getOrderAdmin($orderId);
+        // The order of another store answers like one that does not exist.
+        $multiStore = gp247_store_check_multi_partner_installed() || gp247_store_check_multi_store_installed();
+        [$scopeStore, $showAll] = $this->adminScopeStore($multiStore);
+        $order = AdminOrder::getOrderAdmin($orderId, $multiStore && !$showAll ? $scopeStore : null);
         if ($order) {
             $data                    = array();
             $data['name']            = $order['first_name'] . ' ' . $order['last_name'];

@@ -46,6 +46,13 @@ trait AddsProductToCart
             return $this->errorResult(gp247_language_render('cart.have_error'));
         }
 
+        // WHY here: the name comes from the browser, and "cart" is the purchase cart too — it used
+        // to skip the sale and option checks below. An unknown name has no list to go to.
+        $instance = $instance === 'cart' ? 'default' : $instance;
+        if (!in_array($instance, ['default', 'wishlist', 'compare'], true)) {
+            return $this->errorResult(gp247_language_render('front.data_notfound'));
+        }
+
         $resolvedStoreId = $storeId ?? $this->resolveCartStoreId($productId);
 
         $product = (new ShopProduct())->getDetail($productId, null, $resolvedStoreId);

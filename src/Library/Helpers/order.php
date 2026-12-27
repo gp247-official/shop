@@ -86,7 +86,9 @@ if (!function_exists('gp247_order_mapping_validate') && !in_array('gp247_order_m
     {
         $validate = [
             'first_name'     => config('validation.customer.first_name', 'required|string|max:100'),
-            'email'          => config('validation.customer.email', 'required|string|email|max:255'),
+            // Lengths follow the shop_order columns: past them the order would be lost at the last step.
+            'email'          => config('validation.customer.email', 'required|string|email|max:150'),
+            'comment'        => 'nullable|string|max:300',
         ];
         //check shipping
         if (gp247_config('use_shipping')) {

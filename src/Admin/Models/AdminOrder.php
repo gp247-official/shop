@@ -424,9 +424,9 @@ class AdminOrder extends ShopOrder
      *
      * @return  [type]  [return description]
      */
-    public static function getCountOrderNew()
+    public static function getCountOrderNew($storeId = null)
     {
-        return self::where('status', 1)
+        return self::applyDashboardStore(self::where('status', 1), $storeId)
         ->count();
     }
     
@@ -458,9 +458,8 @@ class AdminOrder extends ShopOrder
         $data = (new AdminOrder)
         ->selectRaw('sum(total) as total_sum, currency')
         ->where('status', 5);//Only process order completed
-        if ($storeId) {
-            $data = $data->where('store_id', $storeId);
-        }
+        // Root / null = every store, like every other figure of the dashboard and the report.
+        $data = self::applyDashboardStore($data, $storeId);
         $data = $data->groupBy('currency')
         ->get()
         ->toArray();

@@ -15,7 +15,7 @@
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
         @php($kpis = [
             ['label' => gp247_language_render('admin.dashboard.total_order'), 'value' => $this->totalOrders(), 'icon' => 'fas fa-shopping-cart'],
-            ['label' => gp247_language_render('order.status'), 'value' => $this->newOrders(), 'icon' => 'fas fa-bell'],
+            ['label' => gp247_language_quickly('admin.report.new_orders', 'New orders'), 'value' => $this->newOrders(), 'icon' => 'fas fa-bell'],
             ['label' => gp247_language_render('admin.dashboard.total_product'), 'value' => $this->totalProducts(), 'icon' => 'fas fa-box'],
             ['label' => gp247_language_render('admin.dashboard.total_customer'), 'value' => $this->totalCustomers(), 'icon' => 'fas fa-users'],
         ])
@@ -42,7 +42,7 @@
 
     {{-- Revenue by currency + Top products --}}
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <x-gp247::card :title="gp247_language_render('order.totals.total')">
+        <x-gp247::card :title="gp247_language_quickly('admin.report.completed_revenue', 'Revenue of completed orders (by currency)')">
             <x-gp247::table :empty="empty($revenueByCurrency) ? gp247_language_render('admin.no_records') : null">
                 <x-slot:head>
                     <tr>

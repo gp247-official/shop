@@ -266,7 +266,25 @@ trait HasOrderItems
         // WHY: delegate to the shared picker query so the create-order (Alpine) and
         // edit-order (Livewire) screens search identically (sku / alias / name,
         // current locale, GROUP excluded, capped) — single source of truth.
-        return ShopProduct::searchForAdminOrderPicker($this->productSearch);
+        // An order takes products of its own store only.
+        return ShopProduct::searchForAdminOrderPicker($this->productSearch, 15, $this->orderProductStore());
+    }
+
+    /**
+     * Store whose products this order may take, or null on a single-store site (products there
+     * may predate the store column — same rule as the create-order picker).
+     *
+     * @return string|null
+     *
+     * @aidlc-story US-SADM-store-boundaries
+     */
+    private function orderProductStore(): ?string
+    {
+        if (!gp247_store_check_multi_partner_installed() && !gp247_store_check_multi_store_installed()) {
+            return null;
+        }
+
+        return (string) ($this->currentOrder()?->store_id ?? $this->storeId());
     }
 
     /**
@@ -303,6 +321,7 @@ trait HasOrderItems
         // non-sellable) — never prefill the form from one (US-SADM-order-line-integrity).
         $product = ShopProduct::where('id', $id)
             ->where('kind', '!=', GP247_PRODUCT_GROUP)
+            ->when($this->orderProductStore() !== null, fn ($q) => $q->where('store_id', $this->orderProductStore()))
             ->first();
         if ($product === null) {
             return;
@@ -573,6 +592,10 @@ trait HasOrderItems
 
         $productId = (string) ($clean['product_id'] ?? '');
         $product = $productId !== '' ? ShopProduct::find($productId) : null;
+        $orderStore = $this->orderProductStore();
+        if ($product !== null && $orderStore !== null && (string) $product->store_id !== $orderStore) {
+            $product = null; // another store's product: answered like one that does not exist
+        }
 
         // WHY: every order line must map to a real, sellable product. Reject a
         // missing product or a GROUP container (kind=2, non-sellable, price always

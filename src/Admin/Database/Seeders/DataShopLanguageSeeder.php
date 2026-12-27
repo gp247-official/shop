@@ -2172,6 +2172,16 @@ class DataShopLanguageSeeder extends Seeder
             // Report / Currency title
             ['code' => 'admin.report.title', 'text' => 'Reports',  'position' => 'admin.report', 'location' => 'en'],
             ['code' => 'admin.report.title', 'text' => 'Báo cáo',  'position' => 'admin.report', 'location' => 'vi'],
+            ['code' => 'admin.report.new_orders', 'text' => 'New orders', 'position' => 'admin.report', 'location' => 'en'],
+            ['code' => 'admin.report.new_orders', 'text' => 'Đơn hàng mới', 'position' => 'admin.report', 'location' => 'vi'],
+            ['code' => 'admin.report.completed_revenue', 'text' => 'Revenue of completed orders (by currency)', 'position' => 'admin.report', 'location' => 'en'],
+            ['code' => 'admin.report.completed_revenue', 'text' => 'Doanh thu đơn hoàn tất (theo tiền tệ)', 'position' => 'admin.report', 'location' => 'vi'],
+            ['code' => 'admin.currency.base_changed_meanwhile', 'text' => 'Nothing was saved: the base currency was changed to :code in the meantime. Check the exchange rates and try again.', 'position' => 'admin.currency', 'location' => 'en'],
+            ['code' => 'admin.currency.base_changed_meanwhile', 'text' => 'Chưa lưu gì: đồng tiền cơ sở vừa được đổi sang :code. Hãy kiểm tra lại tỷ giá rồi thử lại.', 'position' => 'admin.currency', 'location' => 'vi'],
+            ['code' => 'cart.checkout_method_unavailable', 'text' => 'Choose the delivery and payment methods again: the previous choice is not available.', 'position' => 'cart', 'location' => 'en'],
+            ['code' => 'cart.checkout_method_unavailable', 'text' => 'Hãy chọn lại cách giao hàng và thanh toán: lựa chọn trước không còn dùng được.', 'position' => 'cart', 'location' => 'vi'],
+            ['code' => 'cart.order_create_failed', 'text' => 'The order could not be placed. Please check your details and try again.', 'position' => 'cart', 'location' => 'en'],
+            ['code' => 'cart.order_create_failed', 'text' => 'Chưa đặt được đơn hàng. Vui lòng kiểm tra lại thông tin rồi thử lại.', 'position' => 'cart', 'location' => 'vi'],
             ['code' => 'currency.title',     'text' => 'Currency',  'position' => 'currency',     'location' => 'en'],
             ['code' => 'currency.title',     'text' => 'Tiền tệ',   'position' => 'currency',     'location' => 'vi'],
 

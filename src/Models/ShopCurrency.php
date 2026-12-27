@@ -447,7 +447,9 @@ class ShopCurrency extends Model
      *
      * @param string $newBaseCode        Code of the currency to become the base; must be active and not already the base.
      * @param float  $newRateForOldBase  New exchange_rate for the outgoing base; must be finite, > 0 and != 1.
+     * @param string|null $expectedBase  Base the caller showed when the rate was typed; when it is no longer the base, nothing is changed.
      * @return void
+     * @throws \DomainException When the base is no longer $expectedBase.
      * @throws \InvalidArgumentException When there is not exactly one base, the target is missing/inactive/already base, a rate is invalid, or a rate would round to zero; nothing is changed.
      *
      * @aidlc-unit compat-foundation
@@ -455,7 +457,7 @@ class ShopCurrency extends Model
      * @aidlc-story US-SADM-currency-rebase-ui
      * @aidlc-adr currency-rebase-value-preserving
      */
-    public static function rebase(string $newBaseCode, float $newRateForOldBase): void
+    public static function rebase(string $newBaseCode, float $newRateForOldBase, ?string $expectedBase = null): void
     {
         if (!is_finite($newRateForOldBase) || $newRateForOldBase <= 0 || $newRateForOldBase == 1.0) {
             throw new \InvalidArgumentException('The outgoing base must be given a real exchange rate (> 0 and != 1).');
@@ -464,7 +466,7 @@ class ShopCurrency extends Model
         $connection = self::query()->getConnection();
         $prefix = GP247_DB_PREFIX;
 
-        $connection->transaction(function () use ($connection, $prefix, $newBaseCode, $newRateForOldBase) {
+        $connection->transaction(function () use ($connection, $prefix, $newBaseCode, $newRateForOldBase, $expectedBase) {
             // WHY read under a lock, inside the transaction: reading the base and the rate
             // first and updating later let two requests (a double submit, or a rate edited
             // at the same moment) both see the old base and multiply the catalog twice. With
@@ -477,6 +479,11 @@ class ShopCurrency extends Model
                 ->lockForUpdate()
                 ->get();
             [$oldBaseCode, $r] = self::rebasePlan($rows, $newBaseCode);
+            // WHY: the rate typed for the outgoing base belongs to the base the admin saw; after
+            // someone else changed it, the rate would land on a different currency.
+            if ($expectedBase !== null && $expectedBase !== $oldBaseCode) {
+                throw new \DomainException('The base currency changed from ' . $expectedBase . ' to ' . $oldBaseCode . '.');
+            }
 
             // WHY sprintf('%.6F', ...) then interpolate into DB::raw: $r is a
             // fully-controlled float (never user text) and this yields a plain decimal

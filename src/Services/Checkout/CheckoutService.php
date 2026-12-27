@@ -11,6 +11,7 @@ use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Services\CartItem;
 use GP247\Shop\Services\CartService;
 use GP247\Shop\Shipping\ShippingCheckout;
+use GP247\Shop\Shipping\ShippingProviderRegistry;
 
 /**
  * Checkout rules of the storefront, shared by the web (ShopCartController, CheckoutWizard)
@@ -313,6 +314,15 @@ class CheckoutService
         if ($this->hasInvalidQuantity($dataCheckout)) {
             return PlaceOrderResult::refused(PlaceOrderResult::INVALID_QUANTITY);
         }
+        // WHY again at submit: the choices come from the browser (the wizard keeps them in the
+        // page), so an unknown or switched-off method — which bills no delivery at all — or a
+        // step skipped on purpose must not reach the order.
+        if (!$this->methodsAreOffered((string) $read['shipping'], (string) $read['payment'])) {
+            return PlaceOrderResult::refused(PlaceOrderResult::METHOD_UNAVAILABLE);
+        }
+        if (($unavailable = $this->unavailableLine($dataCheckout)) !== null) {
+            return PlaceOrderResult::refused(PlaceOrderResult::PRODUCT_UNAVAILABLE, $unavailable);
+        }
         // A carrier that cannot price this parcel refuses the order instead of billing nothing.
         if (gp247_config('use_shipping') && ShippingCheckout::isUnquotable((string) $read['shipping'])) {
             return PlaceOrderResult::refused(PlaceOrderResult::SHIPPING_UNQUOTABLE);
@@ -332,6 +342,65 @@ class CheckoutService
         $state->setTotals($freshDataTotal);
 
         return $this->writeOrder($context, $checkoutToken, $freshDataTotal, $read);
+    }
+
+    /**
+     * Whether the chosen delivery and payment methods are ones the shop offers right now, each
+     * in its own role (an active payment plugin is not a delivery method).
+     *
+     * @param string $shipping Delivery plugin key.
+     * @param string $payment  Payment plugin key.
+     * @return bool
+     *
+     * @aidlc-story US-LW-checkout-server-verified
+     */
+    private function methodsAreOffered(string $shipping, string $payment): bool
+    {
+        if (gp247_config('use_shipping') && !in_array($shipping, ShippingProviderRegistry::instance()->enabledKeys(), true)) {
+            return false;
+        }
+
+        return !gp247_config('use_payment') || array_key_exists($payment, gp247_extension_get_via_code(code: 'payment'));
+    }
+
+    /**
+     * Message about the first line that can no longer be sold as it stands in the cart, or null.
+     *
+     * @param iterable $lines Cart lines (CartItem, or plain arrays from a JSON session).
+     * @return string|null
+     *
+     * @aidlc-story US-LW-checkout-server-verified
+     */
+    private function unavailableLine(iterable $lines): ?string
+    {
+        foreach ($lines as $line) {
+            $line = CartItem::hydrate($line);
+            $product = (new ShopProduct)->getDetail(key: $line->id, type: 'id', storeId: $line->storeId);
+            if (!$product || !$this->sellableApartFromStock($product)) {
+                return gp247_language_render('product.dont_allow_sale', ['sku' => $product ? $product->sku : $line->name]);
+            }
+            $options = is_object($line->options) ? (array) $line->options : $line->options;
+            if (gp247_cart_options_complete($line->id, $options) === false) {
+                return $product->sku . ': ' . gp247_language_render('product.please_select_attribute');
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Same rule as ShopProduct::allowSale() but for stock, which the order writer checks for the
+     * quantity actually ordered and answers with its own message.
+     *
+     * @param ShopProduct $product
+     * @return bool
+     */
+    private function sellableApartFromStock(ShopProduct $product): bool
+    {
+        $probe = clone $product;
+        $probe->stock = max(1, (float) $product->stock);
+
+        return $probe->allowSale();
     }
 
     /**
@@ -422,7 +491,8 @@ class CheckoutService
             'first_name'      => $shippingAddress['first_name'],
             'payment_method'  => $read['payment'],
             'shipping_method' => $read['shipping'],
-            'user_agent'      => $context->userAgent,
+            // The header has no length limit; the column has.
+            'user_agent'      => $context->userAgent === null ? null : mb_substr($context->userAgent, 0, 255),
             'device_type'     => $context->deviceType,
             'ip'              => $context->ip,
             'created_at'      => gp247_time_now(),

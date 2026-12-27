@@ -84,11 +84,15 @@ class CartItem
         $this->storeId = $storeId;
     }
 
+    /** Largest quantity of one cart line: past it an amount no longer fits the order's columns. */
+    public const MAX_QUANTITY = 100000;
+
     /**
      * Tell whether a value is an acceptable quantity for a storefront cart line.
      *
      * The single source of the cart quantity rule: numeric, strictly positive, and
-     * a whole number unless the site enabled product_qty_decimal (ADR-016). Callers
+     * not above MAX_QUANTITY, and a whole number unless the site enabled product_qty_decimal
+     * (ADR-016). Callers
      * that need to check a quantity use this instead of restating the rule.
      *
      * @param mixed $qty Candidate quantity (client input or a stored line value).
@@ -132,7 +136,7 @@ class CartItem
     }
 
     /**
-     * Tell whether a value is a finite number greater than zero.
+     * Tell whether a value is a finite number greater than zero, up to MAX_QUANTITY.
      *
      * @param mixed $qty
      * @return bool
@@ -140,7 +144,8 @@ class CartItem
     private static function isPositiveNumber($qty): bool
     {
         // WHY is_finite: "1e400" is a numeric string that casts to INF.
-        return is_numeric($qty) && is_finite((float) $qty) && (float) $qty > 0;
+        return is_numeric($qty) && is_finite((float) $qty) && (float) $qty > 0
+            && (float) $qty <= self::MAX_QUANTITY;
     }
 
     /**

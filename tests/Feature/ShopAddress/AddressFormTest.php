@@ -58,7 +58,7 @@ class AddressFormTest extends TestCase
         $this->assertSame('nullable|string|max:100', $rules['ward']);
         $this->assertSame('required|string|max:100', $rules['address1']);
         $this->assertSame('nullable|string|max:100', $rules['address2']);
-        $this->assertSame('required|min:5', $rules['postcode']);
+        $this->assertSame('required|min:5|max:10', $rules['postcode']);
         $this->assertArrayNotHasKey('address3', $rules);
         $this->assertArrayNotHasKey('country', $rules);
         $this->assertSame([], AddressForm::make()->resolve(null, null, AddressForm::CONTEXT_CHECKOUT)->codeRules());

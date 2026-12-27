@@ -9,6 +9,7 @@ use GP247\Core\Models\AdminCountry;
 use GP247\Shop\Models\ShopOrder;
 use GP247\Shop\Models\ShopOrderTotal;
 use GP247\Shop\Models\ShopProduct;
+use GP247\Shop\Services\CartItem;
 use GP247\Shop\Services\CartService as Cart;
 use GP247\Shop\Services\Checkout\CheckoutContext;
 use GP247\Shop\Services\Checkout\CheckoutService;
@@ -134,7 +135,7 @@ class ShopCartController extends RootFrontController
                 // rule (ADR-016) via CartItem::setQuantity() — surface it as a
                 // friendly redirect instead of a 500.
                 return redirect(gp247_route_front('cart'))
-                    ->with(['error' => gp247_language_render('cart.qty_must_be_whole_number')]);
+                    ->with(['error' => gp247_language_render($qtyUpdate > CartItem::MAX_QUANTITY ? 'cart.have_error' : 'cart.qty_must_be_whole_number')]);
             }
 
             // WHY: the minimum applies per product, so lines of the same product
@@ -554,6 +555,7 @@ class ShopCartController extends RootFrontController
             PlaceOrderResult::INPUT_EMPTY         => redirect(gp247_route_front('cart'))->with(['error' => gp247_language_render('cart.item_empty', ['item' => 'data'])]),
             PlaceOrderResult::INVALID_QUANTITY    => redirect(gp247_route_front('cart'))->with(['error' => gp247_language_render('cart.have_error')]),
             PlaceOrderResult::SHIPPING_UNQUOTABLE => redirect(gp247_route_front('checkout'))->with(['error' => gp247_language_render('cart.shipping_rate_none')]),
+            PlaceOrderResult::METHOD_UNAVAILABLE  => redirect(gp247_route_front('checkout'))->with(['error' => gp247_language_quickly('cart.checkout_method_unavailable', 'Choose the delivery and payment methods again: the previous choice is not available.')]),
             PlaceOrderResult::PRICE_CHANGED       => redirect(gp247_route_front('checkout.confirm'))->with(['warning' => gp247_language_render('cart.price_changed_review')]),
             default                               => redirect(gp247_route_front('cart'))->with(['error' => $result->message]),
         };
@@ -570,7 +572,7 @@ class ShopCartController extends RootFrontController
         // CartItem::setQuantity()'s is_numeric check downstream) — now also
         // enforces product_qty_decimal (modification 20260705T093328, ADR-016)
         // with a friendly redirect instead of an uncaught exception.
-        request()->validate(['qty' => 'required|' . gp247_qty_rule()]);
+        request()->validate(['qty' => 'required|' . gp247_qty_rule() . '|max:' . CartItem::MAX_QUANTITY]);
 
         $data      = request()->all();
         $data      = gp247_text_plain($data);
@@ -621,7 +623,8 @@ class ShopCartController extends RootFrontController
             // pipeline is server-authoritative (RISK-TECH-attribute-price-tampering,
             // ADR storefront_attribute-price-integrity). A false result means the client
             // sent an attribute that does not belong to this product → reject the add.
-            $options = gp247_cart_options_canonicalize($productId, $formAttr);
+            // Every option group must be chosen: a missing one would drop its surcharge.
+            $options = gp247_cart_options_complete($productId, $formAttr);
             if ($options === false) {
                 return redirect()->back()
                     ->with(
@@ -694,7 +697,7 @@ class ShopCartController extends RootFrontController
                 // friendly JSON error instead of a 500.
                 return response()->json([
                     'error' => 1,
-                    'msg' => gp247_language_render('cart.qty_must_be_whole_number'),
+                    'msg' => gp247_language_render((float) $new_qty > CartItem::MAX_QUANTITY ? 'cart.have_error' : 'cart.qty_must_be_whole_number'),
                 ]);
             }
             return response()->json(

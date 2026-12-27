@@ -314,7 +314,7 @@ class AddressForm
             return $base . '|in:' . implode(',', $this->countryCodes());
         }
         if ($name === 'postcode') {
-            return (string) config('validation.customer.postcode' . $suffix, ($required ? 'required' : 'nullable') . '|min:5');
+            return (string) config('validation.customer.postcode' . $suffix, ($required ? 'required' : 'nullable') . '|min:5|max:10');
         }
 
         return (string) config('validation.customer.' . $name . $suffix, ($required ? 'required' : 'nullable') . '|string|max:100');

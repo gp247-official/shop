@@ -114,7 +114,7 @@ class AddressFieldRulesTest extends TestCase
         $this->assertSame('required|string|max:100', $map['validate']['address3']);
         $this->assertStringStartsWith('nullable|', $map['validate']['phone']);
         $this->assertSame('required|string|min:2|in:' . $this->countryCodes(), $map['validate']['country']);
-        $this->assertSame('nullable|min:5', $map['validate']['postcode']);
+        $this->assertSame('nullable|min:5|max:10', $map['validate']['postcode']);
         $this->assertSame('Hà Nội', $map['dataAddress']['city']);
     }
 
@@ -158,7 +158,7 @@ class AddressFieldRulesTest extends TestCase
             'address2' => 'nullable|string|max:100',
             'address3' => 'required|string|max:100',
             'country' => 'required|string|min:2|in:' . $this->countryCodes(),
-            'postcode' => 'nullable|min:5',
+            'postcode' => 'nullable|min:5|max:10',
         ];
     }
 

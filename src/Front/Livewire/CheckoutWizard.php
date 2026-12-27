@@ -15,6 +15,7 @@ use GP247\Shop\Shipping\RateRequestFactory;
 use GP247\Shop\Shipping\RateService;
 use GP247\Shop\Shipping\ShippingCheckout;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 
 /**
@@ -219,6 +220,14 @@ class CheckoutWizard extends BaseFrontComponent
     public function selectShipping(string $key): void
     {
         $this->shippingMethod = (string) gp247_text_plain(data: $key, stripTags: true);
+        // Only a rate quoted for this address can be chosen; placeOrder() checks again.
+        if ($this->shippingQuoted && !array_key_exists($this->shippingMethod, $this->shippingRates)) {
+            $this->shippingMethod = '';
+            ShippingCheckout::forget();
+            $this->checkoutState()->setShippingMethod('');
+
+            return;
+        }
 
         // The snapshot is re-derived on the server for the address and cart as they are
         // NOW (session-cached quote: no extra carrier call) — never taken from component
@@ -506,7 +515,7 @@ class CheckoutWizard extends BaseFrontComponent
     private function advanceFromShipping(): void
     {
         if (gp247_config('use_shipping')) {
-            $this->validate(['shippingMethod' => 'required']);
+            $this->validate(['shippingMethod' => ['required', Rule::in(array_keys($this->shippingRates))]]);
         }
 
         $next = $this->nextStepId();
@@ -527,7 +536,7 @@ class CheckoutWizard extends BaseFrontComponent
     private function advanceFromPayment(): void
     {
         if (gp247_config('use_payment')) {
-            $this->validate(['paymentMethod' => 'required']);
+            $this->validate(['paymentMethod' => ['required', Rule::in(array_keys(gp247_extension_get_via_code(code: 'payment')))]]);
         }
         if (!$this->commitToSession()) {
             return;

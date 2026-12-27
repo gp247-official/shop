@@ -335,4 +335,76 @@ class CurrencyBaseUiTest extends TestCase
         $this->assertDenied(fn () => $component->call('rebase'));
         $this->assertSame('ZBU7', ShopCurrency::getBaseCode());
     }
+
+    /**
+     * Base ZBM (rate 1), ZTM (rate 4) and ZOM (rate 8).
+     *
+     * @return array{0: ShopCurrency, 1: ShopCurrency, 2: ShopCurrency}
+     */
+    private function threeCurrencies(): array
+    {
+        $this->clearBaseFlag();
+        ShopCurrency::query()->delete();
+
+        return [
+            $this->makeCurrency(['code' => 'ZBM', 'exchange_rate' => 1, 'is_base' => 1]),
+            $this->makeCurrency(['code' => 'ZTM', 'exchange_rate' => 4]),
+            $this->makeCurrency(['code' => 'ZOM', 'exchange_rate' => 8]),
+        ];
+    }
+
+    public function test_a_rate_typed_against_the_old_base_is_not_saved_after_the_base_changed(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        [, , $other] = $this->threeCurrencies();
+        $screen = Livewire::test(CurrencyManager::class)->call('editRow', $other->id)->set('form.name', 'ZZ Renamed');
+        ShopCurrency::rebase('ZTM', 0.25);
+
+        $screen->call('save')->assertSet('form.exchange_rate', 2.0);
+
+        $this->assertEquals(2, (float) $other->fresh()->exchange_rate, 'the rate the base change computed stays');
+        $this->assertNotSame('ZZ Renamed', $other->fresh()->name, 'nothing is saved, so the notice is true');
+        // The reloaded form is current again and can be saved.
+        $screen->set('form.exchange_rate', 2.5)->call('save')->assertHasNoErrors();
+        $this->assertEquals(2.5, (float) $other->fresh()->exchange_rate);
+    }
+
+    public function test_a_currency_that_became_the_base_does_not_drop_the_typed_rate_silently(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        [, $target] = $this->threeCurrencies();
+        $screen = Livewire::test(CurrencyManager::class)->call('editRow', $target->id)->set('form.exchange_rate', 5);
+        ShopCurrency::rebase('ZTM', 0.25);
+
+        $screen->call('save')->assertSet('form.is_base', true)->assertSet('form.exchange_rate', 1.0);
+    }
+
+    public function test_a_new_currency_is_not_added_with_a_rate_for_the_old_base(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        $this->threeCurrencies();
+        $screen = Livewire::test(CurrencyManager::class)
+            ->set('form.name', 'ZZ New')->set('form.code', 'ZNM')->set('form.symbol', 'N')->set('form.exchange_rate', 3);
+        ShopCurrency::rebase('ZTM', 0.25);
+
+        $screen->call('save')->assertSet('form.exchange_rate', '')->assertSet('form.code', 'ZNM');
+        $this->assertFalse(ShopCurrency::where('code', 'ZNM')->exists());
+
+        $screen->set('form.exchange_rate', 0.75)->call('save')->assertHasNoErrors();
+        $this->assertEquals(0.75, (float) ShopCurrency::where('code', 'ZNM')->value('exchange_rate'));
+    }
+
+    public function test_the_change_base_dialog_is_refused_when_someone_else_changed_the_base_first(): void
+    {
+        $this->asUser(slugs: ['admin_currency']);
+        [$first, $target, $other] = $this->threeCurrencies();
+        $screen = Livewire::test(CurrencyManager::class)->set('rebaseTarget', 'ZTM')->set('rebaseConfirmed', true);
+        ShopCurrency::rebase('ZOM', 0.125);
+
+        $screen->call('rebase')->assertSet('rebaseTarget', '')->assertSet('rebaseConfirmed', false);
+
+        $this->assertTrue((bool) $other->fresh()->is_base);
+        $this->assertEquals(1, (float) $other->fresh()->exchange_rate, 'the new base does not take the rate typed for the old one');
+        $this->assertEquals(0.125, (float) $first->fresh()->exchange_rate);
+    }
 }

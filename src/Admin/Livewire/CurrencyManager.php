@@ -7,6 +7,7 @@ use GP247\Core\AdminShell\Infrastructure\HasValidationLabels;
 use GP247\Shop\Models\ShopCurrency;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Livewire\Attributes\Locked;
 
 /**
  * Currency manager (shop-admin Unit) — two-panel screen (form left, list right)
@@ -41,6 +42,14 @@ class CurrencyManager extends ResourcePanel
      * @var string
      */
     public string $rebaseTarget = '';
+
+    /**
+     * Base currency shown when the target was picked: the outgoing rate below is for it.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $rebaseFrom = '';
 
     /**
      * New exchange_rate to give the OUTGOING base once it loses base status.
@@ -129,6 +138,7 @@ class CurrencyManager extends ResourcePanel
         return [
             'name' => '', 'code' => '', 'symbol' => '', 'exchange_rate' => 1,
             'precision' => 2, 'symbol_first' => 0, 'thousands' => ',', 'status' => 1, 'sort' => 0, 'is_base' => false,
+            'rate_base' => $this->currentBase(),
         ];
     }
 
@@ -152,7 +162,52 @@ class CurrencyManager extends ResourcePanel
             'status' => (int) $model->status,
             'sort' => (int) $model->sort,
             'is_base' => (bool) $model->is_base,
+            'rate_base' => $this->currentBase(),
         ];
+    }
+
+    /**
+     * @return string Code of the base currency right now ('' when none is set).
+     */
+    private function currentBase(): string
+    {
+        return (string) ShopCurrency::where('is_base', 1)->value('code');
+    }
+
+    /**
+     * Save the form, unless its rate was typed against a base currency that has changed since:
+     * then nothing is saved, the reason is shown and the current figures are loaded.
+     *
+     * @return void
+     * @throws \GP247\Core\AdminShell\Domain\AuthorizationException When denied.
+     * @throws \Illuminate\Validation\ValidationException When validation fails.
+     *
+     * @aidlc-story US-SADM-currency-rebase-ui
+     * @aidlc-adr currency-rebase-value-preserving
+     */
+    public function save(): void
+    {
+        try {
+            parent::save();
+        } catch (\DomainException) {
+            $model = $this->editingId !== null ? $this->baseQuery()->find($this->editingId) : null;
+            if ($model !== null) {
+                $this->form = $this->fillForm($model);
+            } else {
+                // A new currency: keep what was typed except the rate, which has to be looked up again.
+                $this->form['exchange_rate'] = '';
+                $this->form['rate_base'] = $this->currentBase();
+            }
+            $this->notifyBaseChanged();
+        }
+    }
+
+    private function notifyBaseChanged(): void
+    {
+        $this->notify('error', str_replace(':code', $this->currentBase(), gp247_language_quickly(
+            'admin.currency.base_changed_meanwhile',
+            'Nothing was saved: the base currency was changed to :code in the meantime. Check the exchange rates and try again.'
+        )));
     }
 
     /**
@@ -199,8 +254,13 @@ class CurrencyManager extends ResourcePanel
      * measured against the base (rate 1, always active). `is_base` itself is never
      * written here — only ShopCurrency::rebase() moves it.
      *
+     * A form opened on another currency is refused when the base has changed since: its rate
+     * is measured against the old base. Checked under the same lock rebase() takes, so a
+     * rebase cannot slip in between the check and the write.
+     *
      * @param array<string, mixed> $data
      * @return void
+     * @throws \DomainException When the base changed since the form was opened.
      *
      * @aidlc-story US-SADM-currency-rebase-ui
      * @aidlc-adr currency-rebase-value-preserving
@@ -218,6 +278,22 @@ class CurrencyManager extends ResourcePanel
             'status' => empty($data['status']) ? 0 : 1,
             'sort' => (int) ($data['sort'] ?? 0),
         ];
+
+        ShopCurrency::query()->getConnection()->transaction(fn () => $this->write($data, $attributes));
+    }
+
+    /**
+     * @param array<string, mixed> $data       Sanitised form.
+     * @param array<string, mixed> $attributes Columns to write.
+     * @return void
+     * @throws \DomainException When the base changed since the form was opened.
+     */
+    private function write(array $data, array $attributes): void
+    {
+        $base = (string) ShopCurrency::query()->orderBy('code')->lockForUpdate()->get(['code', 'is_base'])->firstWhere('is_base', 1)?->code;
+        if (empty($data['is_base']) && (string) ($data['rate_base'] ?? $base) !== $base) {
+            throw new \DomainException('The base currency changed while the form was open.');
+        }
 
         if ($this->editingId !== null) {
             $currency = ShopCurrency::findOrFail($this->editingId);
@@ -294,6 +370,7 @@ class CurrencyManager extends ResourcePanel
     public function updatedRebaseTarget($value): void
     {
         $this->rebaseConfirmed = false;
+        $this->rebaseFrom = $this->currentBase();
 
         $target = ShopCurrency::where('code', $value)->where('is_base', 0)->first();
         if ($target === null || (float) $target->exchange_rate <= 0) {
@@ -350,7 +427,12 @@ class CurrencyManager extends ResourcePanel
         );
 
         try {
-            ShopCurrency::rebase($validated['rebaseTarget'], (float) $validated['rebaseOldRate']);
+            ShopCurrency::rebase($validated['rebaseTarget'], (float) $validated['rebaseOldRate'], $this->rebaseFrom !== '' ? $this->rebaseFrom : null);
+        } catch (\DomainException) {
+            $this->reset(['rebaseTarget', 'rebaseOldRate', 'rebaseConfirmed', 'rebaseFrom']);
+            $this->notifyBaseChanged();
+
+            return;
         } catch (\InvalidArgumentException $e) {
             // WHY log: the message is a developer-facing invariant breach; the admin
             // only needs a generic failure notice, not the internal reason.

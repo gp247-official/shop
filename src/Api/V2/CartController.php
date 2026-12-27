@@ -47,7 +47,7 @@ class CartController extends RootFrontController
     {
         $request->validate([
             'product_id' => 'required|string|max:100',
-            'qty'        => 'required|' . gp247_qty_rule(),
+            'qty'        => 'required|' . gp247_qty_rule() . '|max:' . CartItem::MAX_QUANTITY,
             'options'    => 'nullable|array',
         ]);
         $productId = (string) $request->input('product_id');
@@ -103,7 +103,7 @@ class CartController extends RootFrontController
 
             return response()->json(['data' => CartResource::make($cart)]);
         }
-        $request->validate(['qty' => gp247_qty_rule()]);
+        $request->validate(['qty' => gp247_qty_rule() . '|max:' . CartItem::MAX_QUANTITY]);
         $product = (new ShopProduct)->getDetail($line->id, null, $line->storeId);
         if ($product && ($error = $this->stockError($product, (float) $qty, (string) $line->storeId))) {
             return $error;

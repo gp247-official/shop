@@ -78,7 +78,7 @@ class CartService
         $content = $this->getContent();
 
         if ($content->has($cartItem->rowId)) {
-            $cartItem->qty += $content->get($cartItem->rowId)->qty;
+            $cartItem->qty = min(CartItem::MAX_QUANTITY, $cartItem->qty + $content->get($cartItem->rowId)->qty);
         }
 
         $content->put($cartItem->rowId, $cartItem);
@@ -525,7 +525,7 @@ class CartService
                 if ($mergedContent->has($item->rowId)) {
                     // If item exists in both carts, add quantities
                     $existing = $mergedContent->get($item->rowId);
-                    $existing->setQuantity($existing->qty + $item->qty);
+                    $existing->setQuantity(min(CartItem::MAX_QUANTITY, $existing->qty + $item->qty));
                 } else {
                     $mergedContent->put($item->rowId, $item);
                 }
