@@ -105,6 +105,49 @@ class ShopOrder extends Model
     }
 
     /**
+     * Money lines of the order for the person who placed it: the saved lines in their saved
+     * order, signed, printed in the currency of the order whatever currency is being browsed.
+     *
+     * @return array<int, array{code: string, title: string, value: float, text: string}>
+     *         Lines of zero are left out, except subtotal, tax, total and balance.
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-LW-customer-order-amounts
+     * @aidlc-adr shop-admin_money-sign-convention
+     */
+    public function amountLines(): array
+    {
+        $rows = $this->orderTotal->sortBy('sort')
+            ->map(static fn ($row): array => [(string) $row->code, (string) $row->title, (float) $row->value])->values()->all();
+        if ($rows === []) {
+            // Orders written by a tool that saves no lines: the header holds the same figures.
+            foreach (['subtotal', 'tax', 'shipping', 'discount', 'other_fee', 'total'] as $code) {
+                $rows[] = [$code, '', (float) $this->{$code}];
+            }
+        }
+        // Older orders saved what was received as a line; it is read from the header now.
+        $rows = array_filter($rows, static fn (array $row): bool => $row[0] !== 'received');
+        $rows[] = ['received', '', (float) $this->received];
+        $rows[] = ['balance', '', (float) $this->balance];
+
+        $fixed = ['subtotal', 'tax', 'total', 'balance'];
+        $lines = [];
+        foreach ($rows as [$code, $title, $value]) {
+            if ($value == 0.0 && !in_array($code, $fixed, true)) {
+                continue;
+            }
+            // The saved title names the carrier or the coupon; the fixed lines follow the language being browsed.
+            if ($title === '' || in_array($code, $fixed, true)) {
+                $title = (string) gp247_language_render('order.totals.' . $code);
+            }
+            $value = $code === 'balance' ? $value : ShopOrderTotal::signOf($code) * abs($value);
+            $lines[] = ['code' => $code, 'title' => $title, 'value' => $value, 'text' => (string) gp247_currency_render_symbol($value, (string) $this->currency)];
+        }
+
+        return $lines;
+    }
+
+    /**
      * Put the order's goods back into stock, at most once.
      *
      * Cancelling an order is what returns stock. Until this existed, DELETING an order

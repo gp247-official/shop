@@ -149,6 +149,11 @@ class CartService
     public function remove($rowId)
     {
         $cartItem = $this->get($rowId);
+        // WHY: another tab may have removed the line already; completing an order whose lines are
+        // gone from the cart must not fail (US-LW-checkout-resume).
+        if (!$cartItem) {
+            return;
+        }
 
         $content = $this->getContent();
 
@@ -160,6 +165,31 @@ class CartService
             $userId = customer()->user()->id;
             $this->_updateDatabase($userId);
         }
+    }
+
+    /**
+     * Message when the cart would hold more of a product than the shop can sell, or null. Same
+     * stock rule as placing the order (ShopProduct::hasStockForOrder()).
+     *
+     * @param \GP247\Shop\Models\ShopProduct $product
+     * @param int|float|string $qty Quantity added, or the new quantity of $rowId.
+     * @param string|null $rowId Line being changed: its present quantity does not count.
+     * @return string|null
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-LW-cart-stock-notice
+     */
+    public function stockShortage(\GP247\Shop\Models\ShopProduct $product, $qty, ?string $rowId = null): ?string
+    {
+        // WHY every line of the product: options make separate lines, the stock is one.
+        $held = $this->getContent()
+            ->filter(static fn (CartItem $line): bool => (string) $line->id === (string) $product->id && (string) $line->rowId !== (string) $rowId)
+            ->sum('qty');
+        $wanted = (float) $qty + (float) $held;
+
+        return (float) $qty <= 0 || $product->hasStockForOrder($wanted)
+            ? null
+            : gp247_language_render('cart.item_over_qty', ['sku' => $product->sku, 'qty' => $wanted]);
     }
 
     /**
@@ -479,13 +509,25 @@ class CartService
     }
 
     /**
-     * Sync cart data after user login
-     * 
+     * Merge the saved cart of a customer with the cart of this session. Runs on every sign-in
+     * (listener MergeCartOnSignIn); a second call in the same request does nothing, so a site or
+     * plugin that still calls it after signing the customer in never doubles the quantities.
+     *
      * @param int $userId User ID after login
      * @return void
+     *
+     * @aidlc-story US-LW-cart-kept-on-sign-in
      */
     public function syncCartAfterLogin($userId)
     {
+        if ($this->store instanceof SessionCartStore) {
+            $done = 'gp247.cart_merged.' . $this->currentInstance() . '.' . $userId;
+            if (request()->attributes->get($done)) {
+                return;
+            }
+            request()->attributes->set($done, true);
+        }
+
         // Get cart data from database
         $dbCart = ShopCart::where('identifier', $userId)
             ->where('instance', $this->currentInstance())

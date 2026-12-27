@@ -44,6 +44,11 @@ Route::group(
             ->middleware('throttle:10,1')
             ->name('order.add');
 
+        // Pay an order already placed whose gateway step was not finished
+        $router->post('/order-pay', $cartController.'@payOrder')
+            ->middleware('throttle:10,1')
+            ->name('order.pay');
+
         //Order success
         $router->get($prefixOrderSuccess.$suffix, $cartController.'@orderSuccessProcessFront')
             ->name('order.success');

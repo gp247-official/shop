@@ -71,6 +71,17 @@ class ProductSearchHealthCheck implements AdminAlertCheck
             );
         }
 
+        $failed = app(SearchIndexer::class)->failedCount();
+        if ($failed > 0) {
+            return AdminAlert::warning(
+                self::KEY,
+                (string) gp247_language_render('admin.shop_config.search.alert_failed', ['count' => $failed]),
+                $failed . ' product(s) could not be indexed, search shows their old data - see storage/logs',
+                $url,
+                (string) gp247_language_render('admin.shop_config.search.tab'),
+            );
+        }
+
         return AdminAlert::ok(self::KEY, (string) gp247_language_render('admin.shop_config.search.alert_ok'), 'product search index ready');
     }
 }

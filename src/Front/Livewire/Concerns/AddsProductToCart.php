@@ -72,6 +72,9 @@ trait AddsProductToCart
                     gp247_language_render('product.dont_allow_sale', ['sku' => $product->sku])
                 );
             }
+            if ($shortage = (new CartService())->stockShortage($product, $qty)) {
+                return $this->errorResult($shortage);
+            }
         }
 
         $cart = (new CartService())->instance($instance);

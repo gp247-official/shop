@@ -78,22 +78,21 @@ class CheckoutStateSessionContractTest extends TestCase
         $this->assertNull(session('checkoutToken'));
     }
 
-    public function test_clear_forgets_the_checkout_keys_but_keeps_address_step_and_address_process(): void
+    public function test_clear_forgets_the_checkout_keys_and_the_wizard_but_keeps_the_address(): void
     {
         session([
             'paymentMethod' => 'Cash', 'shippingMethod' => 'S', 'totalMethod' => ['x'], 'otherMethod' => 'o', 'dataTotal' => [1],
             'dataCheckout' => [1], 'storeCheckout' => '1', 'dataOrder' => [1], 'arrCartDetail' => [1], 'orderID' => 'O',
-            'checkoutToken' => 't', 'shippingAddress' => ['k' => 'v'], 'step' => 'checkout.confirm', 'address_process' => 'new',
+            'checkoutToken' => 't', 'shippingAddress' => ['k' => 'v'], 'step' => 'checkout.confirm', 'checkoutDraft' => ['step' => 'confirm'], 'address_process' => 'new',
         ]);
 
         $this->state()->clear();
 
         foreach (['paymentMethod', 'shippingMethod', 'totalMethod', 'otherMethod', 'dataTotal', 'dataCheckout', 'storeCheckout',
-            'dataOrder', 'arrCartDetail', 'orderID', 'checkoutToken'] as $key) {
+            'dataOrder', 'arrCartDetail', 'orderID', 'checkoutToken', 'step', 'checkoutDraft'] as $key) {
             $this->assertFalse(session()->has($key), "clear() forgets {$key}");
         }
         $this->assertSame(['k' => 'v'], session('shippingAddress'));
-        $this->assertSame('checkout.confirm', session('step'));
         $this->assertSame('new', session('address_process'));
     }
 }

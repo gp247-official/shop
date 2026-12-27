@@ -13,6 +13,7 @@ use GP247\Shop\Services\CartItem;
 use GP247\Shop\Services\CartService as Cart;
 use GP247\Shop\Services\Checkout\CheckoutContext;
 use GP247\Shop\Services\Checkout\CheckoutService;
+use GP247\Shop\Services\Checkout\OrderResult;
 use GP247\Shop\Services\Checkout\PlaceOrderResult;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -58,9 +59,12 @@ class ShopCartController extends RootFrontController
      */
     private function _getCart()
     {
-        //Clear session
-        $this->clearSession();
-        
+        // WHY not while an order waits at its gateway: the shopper may look at the cart in another
+        // tab, and coming back from the gateway needs the order, its lines and its methods.
+        if (!$this->orderWaitsForPayment()) {
+            $this->clearSession();
+        }
+
         $cart = (new Cart)->content();
 
         $subPath = 'screen.shop_cart';
@@ -100,6 +104,10 @@ class ShopCartController extends RootFrontController
         // token, so a genuinely new order gets a new token (the confirm step stamps
         // it) — US-LW-checkout-idempotency.
         $this->checkoutState()->forgetToken();
+        if ($this->orderWaitsForPayment()) {
+            $this->clearSession();
+        }
+        session()->forget(\GP247\Shop\Services\Checkout\SessionCheckoutState::WIZARD_KEYS);
         // A new checkout starts without a previously quoted shipping rate (US-shop-shipping-rate-snapshot).
         \GP247\Shop\Shipping\ShippingCheckout::forget();
 
@@ -153,6 +161,14 @@ class ShopCartController extends RootFrontController
             return redirect(gp247_route_front('cart'))->with(['arrErrorQty' => $arrErrorQty, 'error'=> gp247_language_render('cart.have_error')]);
         }
         //End check minimum
+
+        // Told here, not after the whole checkout: more than the shop can sell (US-LW-cart-stock-notice).
+        foreach (ShopProduct::whereIn('id', array_keys($arrCheckQty))->get() as $product) {
+            if (!$product->hasStockForOrder($arrCheckQty[$product->id])) {
+                return redirect(gp247_route_front('cart'))
+                    ->with(['error' => gp247_language_render('cart.item_over_qty', ['sku' => $product->sku, 'qty' => $arrCheckQty[$product->id]])]);
+            }
+        }
 
         //Set session
         $this->checkoutState()->setStoreId($storeId);
@@ -535,8 +551,12 @@ class ShopCartController extends RootFrontController
 
         $result = $this->checkoutService()->placeOrder(CheckoutContext::fromRequest($request));
         if (!$result->isPlaced()) {
+            if ($result->status === PlaceOrderResult::REPLAYED) {
+                OrderResult::remember($result->orderId, false);
+            }
             return $this->placeOrderRedirect($result);
         }
+        OrderResult::remember($result->orderId, false);
 
         $paymentMethod = gp247_extension_get_namespace(type: 'Plugins', key: $this->checkoutState()->paymentMethod());
         $paymentMethod = $paymentMethod . '\Controllers\FrontController';
@@ -625,7 +645,9 @@ class ShopCartController extends RootFrontController
     private function placeOrderRedirect(PlaceOrderResult $result)
     {
         return match ($result->status) {
-            PlaceOrderResult::REPLAYED            => redirect(gp247_route_front('order.success'))->with(['orderID' => $result->orderId]),
+            // WHY nothing flashed: a flashed orderID is gone after one page, and the order may still be
+            // waiting for the gateway of another tab. placeOrder() already put it in the session.
+            PlaceOrderResult::REPLAYED            => redirect(gp247_route_front('order.success')),
             PlaceOrderResult::CART_EMPTY          => redirect(gp247_route_front('front.home'))->with(['error' => gp247_language_render('cart.item_empty', ['item' => 'dataCheckout'])]),
             PlaceOrderResult::LOGIN_REQUIRED      => redirect(gp247_route_front('customer.login')),
             PlaceOrderResult::TOKEN_MISSING       => redirect(gp247_route_front('cart'))->with(['error' => gp247_language_render('cart.item_notfound', ['item' => 'checkout'])]),
@@ -709,6 +731,10 @@ class ShopCartController extends RootFrontController
                     );
             }
 
+            if ($shortage = (new Cart)->stockShortage($product, $qty)) {
+                return redirect()->back()->with(['error' => $shortage]);
+            }
+
             $dataCart = array(
                 'id'      => $productId,
                 'name'    => $product->name,
@@ -758,11 +784,11 @@ class ShopCartController extends RootFrontController
             );
         }
         
-        if ($product->stock < $new_qty && !gp247_config('product_buy_out_of_stock', $product->store_id)) {
+        if ($shortage = (new Cart)->stockShortage($product, $new_qty, $rowId)) {
             return response()->json(
                 [
                     'error' => 1,
-                    'msg' => gp247_language_render('cart.item_over_qty', ['sku' => $product->sku, 'qty' => $new_qty]),
+                    'msg' => $shortage,
                 ]
             );
         } else {
@@ -968,6 +994,8 @@ class ShopCartController extends RootFrontController
             return redirect(gp247_route_front('front.home', ['error' => 'Error Order ID!']));
         }
 
+        OrderResult::remember($orderID, true);
+
         // WHY orderCompleted: only this path (and the payment plugins that call it) finishes
         // an order; a replayed confirm also lands on the thank-you page and must not count
         // as a purchase (US-LW-commerce-tracking-events).
@@ -991,10 +1019,61 @@ class ShopCartController extends RootFrontController
      */
     public function cancelOrder()
     {
+        // Paying an existing order again: the gateway did not open, the order stays payable.
+        if (request()->attributes->get(OrderResult::PAY_AGAIN)) {
+            return redirect(gp247_route_front('order.success'))
+                ->with('error', gp247_language_quickly('checkout.pay_again_failed', 'The payment page could not be opened. Your order is kept; please try again.'));
+        }
         $this->checkoutService()->cancel();
         return redirect(gp247_route_front('front.home'))->with('error', 'Payment cancelled');
     }
 
+
+    /**
+     * Take the shopper to the gateway of the order they already placed and did not pay.
+     *
+     * @return mixed Whatever the gateway plugin answers (a redirect), or the result page.
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-LW-order-result-page
+     * @aidlc-adr storefront_order-result-and-pay-again
+     */
+    public function payOrder()
+    {
+        $result = OrderResult::current($this->checkoutState()->orderId());
+        if ($result === null || !$result->canPay) {
+            return redirect(gp247_route_front('order.success'));
+        }
+        $order = $result->order;
+        $state = $this->checkoutState();
+        if ((string) $state->orderId() !== (string) $order->id) {
+            // Another checkout was started since: its lines and coupons are not those of this order.
+            $this->clearSession();
+        }
+        // What the plugin and the completion of the order read.
+        $state->setOrderId($order->id);
+        $state->setPaymentMethod((string) $order->payment_method);
+        $state->setStoreId((string) $order->store_id);
+        request()->attributes->set(OrderResult::PAY_AGAIN, true);
+
+        $gateway = OrderResult::gatewayController($order);
+
+        return (new $gateway)->processOrder();
+    }
+
+    /**
+     * Whether the order of this checkout is still to be paid at its gateway.
+     *
+     * @return bool
+     *
+     * @aidlc-story US-LW-order-result-page
+     */
+    private function orderWaitsForPayment(): bool
+    {
+        $orderId = $this->checkoutState()->orderId();
+
+        return $orderId && OrderResult::current($orderId)?->state === OrderResult::UNPAID;
+    }
 
     /**
      * Process front page order success
@@ -1022,10 +1101,15 @@ class ShopCartController extends RootFrontController
      */
     private function _orderSuccess()
     {
-        if (!$this->checkoutState()->orderId()) {
+        $result = OrderResult::current($this->checkoutState()->orderId());
+        if ($result === null) {
             return redirect(gp247_route_front('front.home'));
         }
-        $orderInfo = ShopOrder::with('details')->find($this->checkoutState()->orderId())->toArray();
+        if (!$this->checkoutState()->orderId()) {
+            // A reload: templates read the number from session('orderID'), for this page only.
+            session()->now('orderID', $result->order->id);
+        }
+        $orderInfo = $result->order->loadMissing('details')->toArray();
         // WHY only right after completeOrder(): its flash marker is gone on a reload, and a
         // replayed confirm (Back from a gateway) reaches this page without completing the
         // order (purchase once per order — ADR tracking-consent_commerce-event-contract §5).
@@ -1044,14 +1128,20 @@ class ShopCartController extends RootFrontController
         $subPath = 'screen.shop_order_success';
         $view = gp247_shop_process_view($this->GP247TemplatePath,$subPath);
         gp247_check_view($view);
+        $title = match ($result->state) {
+            OrderResult::UNPAID   => gp247_language_quickly('checkout.unpaid_title', 'Order not paid yet'),
+            OrderResult::CANCELED => gp247_language_quickly('checkout.canceled_title', 'Order cancelled'),
+            default               => gp247_language_render('checkout.success_title'),
+        };
         return view(
             $view,
             [
-                'title'       => gp247_language_render('checkout.success_title'),
+                'title'       => $title,
                 'orderInfo'   => $orderInfo,
+                'orderResult' => $result,
                 'layout_page' => ShopLayoutPage::OrderSuccess->value,
                 'breadcrumbs' => [
-                    ['url'    => '', 'title' => gp247_language_render('checkout.success_title')],
+                    ['url'    => '', 'title' => $title],
                 ],
             ]
         );

@@ -62,7 +62,8 @@
         </div>
         <div class="card p-4">
             <table class="w-full text-sm">
-                <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.order_status') }}</td><td class="py-1 font-medium"><span class="badge-brand">{{ $statusOrder[$order->status] }}</span></td></tr>
+                <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.order_status') }}</td><td class="py-1 font-medium"><span class="badge-brand">{{ $statusOrder[$order->status] ?? '' }}</span></td></tr>
+                <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.payment_status') }}</td><td class="py-1 font-medium">{{ $statusPayment[$order->payment_status] ?? '' }}</td></tr>
                 <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.shipping_status') }}</td><td class="py-1 font-medium">{{ $statusShipping[$order->shipping_status] ?? '' }}</td></tr>
                 <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.shipping_method') }}</td><td class="py-1 font-medium">{{ $order->shipping_method }}</td></tr>
                 <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.payment_method') }}</td><td class="py-1 font-medium">{{ $order->payment_method }}</td></tr>
@@ -108,43 +109,25 @@
                             {!! $html !!}
                         </td>
                         <td class="px-4 py-3 text-ink-500">{{ $item->sku }}</td>
-                        <td class="px-4 py-3 text-end">{{ $item->price }}</td>
+                        <td class="px-4 py-3 text-end">{{ gp247_currency_render_symbol($item->price, $order->currency) }}</td>
                         <td class="px-4 py-3 text-end">x {{ rtrim(rtrim(number_format($item->qty, 2, '.', ''), '0'), '.') }}</td>
                         <td class="px-4 py-3 text-end font-semibold">{{ gp247_currency_render_symbol($item->total_price, $order->currency) }}</td>
-                        <td class="px-4 py-3 text-end">{{ $item->tax }}</td>
+                        <td class="px-4 py-3 text-end">{{ gp247_currency_render_symbol($item->tax, $order->currency) }}</td>
                     </tr>
                 @endforeach
             </tbody>
         </table>
     </div>
 
-    @php
-        $dataTotal = \GP247\Shop\Models\ShopOrderTotal::getTotal($order->id);
-    @endphp
-    <div class="card p-4 max-w-sm ms-auto">
+    {{-- The order's own money lines, in its currency (ShopOrder::amountLines()). --}}
+    <div class="card p-4 max-w-sm ms-auto" data-testid="storefront-account-order-amounts">
         <table class="w-full text-sm">
-            @foreach ($dataTotal as $element)
-                @if (in_array($element['code'], ['subtotal', 'tax']))
-                    <tr><td class="py-1 text-ink-500">{{ $element['title'] }}</td><td class="py-1 text-end">{{ gp247_currency_format($element['value']) }}</td></tr>
-                @endif
-                @if ($element['code'] == 'shipping')
-                    <tr><td class="py-1 text-ink-500">{{ $element['title'] }}</td><td class="py-1 text-end">{{ gp247_currency_format($element['value']) }}</td></tr>
-                @endif
-                {{-- Stored as a magnitude; the minus is rendered from the code, not read
-                     off the value (ADR shop-admin_money-sign-convention D4). --}}
-                @if ($element['code'] == 'discount')
-                    <tr><td class="py-1 text-ink-500">{{ $element['title'] }}</td><td class="py-1 text-end">{{ ((float) $element['value'] != 0 ? '-' : '') }}{{ gp247_currency_format($element['value']) }}</td></tr>
-                @endif
-                @if ($element['code'] == 'total')
-                    <tr class="font-bold"><td class="py-2 border-t border-ink-100">{{ $element['title'] }}</td><td class="py-2 text-end border-t border-ink-100">{{ gp247_currency_format($element['value']) }}</td></tr>
-                @endif
+            @foreach ($order->amountLines() as $line)
+                <tr class="{{ $line['code'] === 'total' ? 'font-bold' : '' }}" data-testid="storefront-account-order-amount-{{ $line['code'] }}">
+                    <td class="py-1 {{ $line['code'] === 'total' ? '' : 'text-ink-500' }}">{{ $line['title'] }}</td>
+                    <td class="py-1 text-end">{{ $line['text'] }}</td>
+                </tr>
             @endforeach
-            {{-- Received is a payment held on the order itself, no longer a totals row (D3);
-                 read it from $order so it shows on new and legacy orders alike. --}}
-            @if ((float) $order->received != 0)
-                <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.totals.received') }}</td><td class="py-1 text-end">{{ gp247_currency_format($order->received) }}</td></tr>
-            @endif
-            <tr><td class="py-1 text-ink-500">{{ gp247_language_render('order.totals.balance') }}</td><td class="py-1 text-end">{{ gp247_currency_format($order->balance) }}</td></tr>
         </table>
     </div>
 

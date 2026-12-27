@@ -9,6 +9,9 @@ use GP247\Shop\Models\ShopBrand;
 use GP247\Shop\Models\ShopCategory;
 class ShopProductController extends RootFrontController
 {
+    /** Products kept in the "recently viewed" cookie (NFR-MAINT-storefront-cookie-size). */
+    private const LAST_VIEW_MAX = 12;
+
     public function __construct()
     {
         parent::__construct();
@@ -123,6 +126,9 @@ class ShopProductController extends RootFrontController
             if (is_array($arrlastView)) {
                 $arrlastView[$product->id] = gp247_time_now();
                 arsort($arrlastView);
+                // WHY a limit: the cookie travels with every request; one that grew by each product seen
+                // passed the header buffer of nginx after about 25 products and every page answered 502.
+                $arrlastView = array_slice($arrlastView, 0, self::LAST_VIEW_MAX, true);
                 \Cookie::queue('productsLastView', json_encode($arrlastView), (1440 * config('gp247-config.shop.cart_expire.lastview')));
             }
             //End product last view

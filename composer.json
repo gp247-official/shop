@@ -17,7 +17,7 @@
   ],
   "require": {
     "gp247/core": "^3.25",
-    "gp247/front": "^3.11.0"
+    "gp247/front": "^3.18"
   },
 
   "autoload": {

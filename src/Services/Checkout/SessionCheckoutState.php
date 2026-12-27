@@ -15,6 +15,9 @@ namespace GP247\Shop\Services\Checkout;
  */
 class SessionCheckoutState implements CheckoutState
 {
+    /** Where the shopper is in the checkout wizard: the step marker and what was typed so far. */
+    public const WIZARD_KEYS = ['step', 'checkoutDraft'];
+
     /**
      * {@inheritDoc}
      */
@@ -224,7 +227,8 @@ class SessionCheckoutState implements CheckoutState
      */
     public function clear(): void
     {
-        foreach (['paymentMethod', 'shippingMethod', 'totalMethod', 'otherMethod', 'dataTotal', 'dataCheckout',
+        // WHY the wizard keys: a marker left by the last checkout sent the next one straight to an empty confirm step.
+        foreach ([...self::WIZARD_KEYS, 'paymentMethod', 'shippingMethod', 'totalMethod', 'otherMethod', 'dataTotal', 'dataCheckout',
             'storeCheckout', 'dataOrder', 'arrCartDetail', 'orderID', 'checkoutToken'] as $key) {
             session()->forget($key);
         }

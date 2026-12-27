@@ -25,6 +25,15 @@ class SearchIndexer
     /** Cache flag: stale documents are waiting (set by every way of marking stale). */
     public const STALE_FLAG = 'gp247_product_search_has_stale';
 
+    /** Cache: products that could not be indexed, [product id => ['times' => int, 'next' => timestamp of the next try]]. */
+    public const FAILED_KEY = 'gp247_product_search_failed';
+
+    /** Seconds before a failed product is tried again; multiplied by the number of failures, one day at most. */
+    private const RETRY_AFTER = 600;
+
+    /** Most failed products remembered. */
+    private const MAX_FAILED = 500;
+
     /** Rows per INSERT. */
     private const BATCH = 500;
 
@@ -154,6 +163,9 @@ class SearchIndexer
     }
 
     /**
+     * One product that cannot be indexed does not hold the others back: its batch is indexed one
+     * by one and the product waits longer after each failure (failedCount() feeds the alert).
+     *
      * Same as indexStale(), returning the ids it indexed and those it removed because the product is gone (the caller
      * sends both to the external search driver).
      *
@@ -171,13 +183,20 @@ class SearchIndexer
         $indexed = [];
         $removed = [];
         while ($done < $max) {
-            $ids = $this->db()->table($this->t('shop_search_doc'))->where('stale', 1)->orderBy('id')->limit(min(50, $max - $done))->pluck('product_id')->all();
+            $failed = $this->failed();
+            $waiting = array_keys(array_filter($failed, static fn (array $f): bool => $f['next'] > time()));
+            $ids = array_map('strval', $this->db()->table($this->t('shop_search_doc'))->where('stale', 1)
+                ->when($waiting !== [], fn ($q) => $q->whereNotIn('product_id', array_map('strval', $waiting)))
+                ->orderBy('id')->limit(min(50, $max - $done))->pluck('product_id')->all());
             if ($ids === []) {
-                Cache::forget(self::STALE_FLAG);
+                if ($waiting === []) {
+                    Cache::forget(self::STALE_FLAG);
+                }
                 break;
             }
-            $gone = array_map('strval', $this->index($ids));
-            array_push($indexed, ...array_diff(array_map('strval', $ids), $gone));
+            [$gone, $broken] = $this->indexEach($ids);
+            $this->rememberFailed($failed, $ids, $broken);
+            array_push($indexed, ...array_diff($ids, $gone, $broken));
             array_push($removed, ...$gone);
             $done += count($ids);
             if ($seconds > 0 && microtime(true) - $started >= $seconds) {
@@ -186,6 +205,92 @@ class SearchIndexer
         }
 
         return ['indexed' => $indexed, 'removed' => $removed];
+    }
+
+    /**
+     * Index a batch; when it fails, each product on its own.
+     *
+     * @param array<int, string> $ids
+     * @return array{0: array<int, string>, 1: array<int, string>} Ids removed (product gone), ids that failed.
+     * @throws \Throwable When every product of a batch fails: the trouble is not in the products.
+     */
+    private function indexEach(array $ids): array
+    {
+        try {
+            return [array_map('strval', $this->index($ids)), []];
+        } catch (\Throwable $e) {
+            if (count($ids) === 1) {
+                $this->reportFailed($ids[0], $e);
+
+                return [[], $ids];
+            }
+        }
+        $gone = $broken = [];
+        foreach ($ids as $id) {
+            try {
+                array_push($gone, ...array_map('strval', $this->index([$id])));
+            } catch (\Throwable $single) {
+                $broken[$id] = $single;
+            }
+        }
+        if (count($broken) === count($ids)) {
+            throw $e;
+        }
+        foreach ($broken as $id => $single) {
+            $this->reportFailed((string) $id, $single);
+        }
+
+        return [$gone, array_map('strval', array_keys($broken))];
+    }
+
+    /**
+     * @param string     $id
+     * @param \Throwable $e
+     * @return void
+     */
+    private function reportFailed(string $id, \Throwable $e): void
+    {
+        gp247_report('Product search: product ' . $id . ' could not be indexed: ' . $e->getMessage());
+    }
+
+    /**
+     * @return array<string, array{times: int, next: int}>
+     */
+    private function failed(): array
+    {
+        return (array) Cache::get(self::FAILED_KEY, []);
+    }
+
+    /**
+     * @param array<string, array{times: int, next: int}> $failed What was remembered before this batch.
+     * @param array<int, string> $tried
+     * @param array<int, string> $broken
+     * @return void
+     */
+    private function rememberFailed(array $failed, array $tried, array $broken): void
+    {
+        $now = array_diff_key($failed, array_flip(array_diff($tried, $broken)));
+        foreach ($broken as $id) {
+            $times = ($failed[$id]['times'] ?? 0) + 1;
+            $now[$id] = ['times' => $times, 'next' => time() + min(86400, self::RETRY_AFTER * $times)];
+        }
+        if ($now !== $failed) {
+            Cache::forever(self::FAILED_KEY, array_slice($now, -self::MAX_FAILED, null, true));
+        }
+    }
+
+    /**
+     * Products that keep an outdated index because they could not be indexed.
+     *
+     * @return int
+     */
+    public function failedCount(): int
+    {
+        $ids = array_map('strval', array_keys($this->failed()));
+
+        // Asked from the table: one saved again since is indexed and no longer counts.
+        return $ids === [] || !IndexState::available() ? 0
+            : $this->db()->table($this->t('shop_search_doc'))->where('stale', 1)->whereIn('product_id', $ids)->count();
     }
 
     /**

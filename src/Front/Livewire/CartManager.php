@@ -101,7 +101,7 @@ class CartManager extends BaseFrontComponent
     /**
      * Update the quantity of an existing cart item.
      *
-     * Enforces the stock check from config('product_buy_out_of_stock').
+     * Enforces the stock rule of the shop (CartService::stockShortage()).
      * Setting qty to 0 or below removes the item.
      *
      * @param string $rowId
@@ -141,11 +141,9 @@ class CartManager extends BaseFrontComponent
 
         if ($qty > 0) {
             $product = (new ShopProduct())->getDetail($item->id, null, $item->storeId ?? config('app.storeId'));
-            if ($product && $product->stock < $qty && !gp247_config('product_buy_out_of_stock', $item->storeId ?? config('app.storeId'))) {
-                $this->errorMessage = gp247_language_render(
-                    'cart.item_over_qty',
-                    ['sku' => $product->sku, 'qty' => $qty]
-                );
+            $shortage = $product && $this->instance === 'default' ? $cart->stockShortage($product, $qty, $rowId) : null;
+            if ($shortage !== null) {
+                $this->errorMessage = $shortage;
                 $this->dispatch('cart-error', message: $this->errorMessage);
                 return;
             }

@@ -39,6 +39,15 @@ use Livewire\Attributes\Locked;
  */
 class CheckoutWizard extends BaseFrontComponent
 {
+    /** Session key of the unfinished checkout (one of SessionCheckoutState::WIZARD_KEYS). */
+    private const DRAFT_KEY = 'checkoutDraft';
+
+    /** Typed fields kept in the draft and read back from a committed checkout. */
+    private const DRAFT_FIELDS = [
+        'first_name', 'last_name', 'first_name_kana', 'last_name_kana', 'email', 'phone', 'city', 'district', 'ward',
+        'address1', 'address2', 'address3', 'postcode', 'country', 'company', 'comment',
+    ];
+
     /** @var string Current wizard step: address|shipping|payment|confirm */
     public string $step = 'address';
 
@@ -145,7 +154,7 @@ class CheckoutWizard extends BaseFrontComponent
         // at an empty address form. Happens when the confirm route has no screen
         // for this template (ShopCartController::_getCheckoutConfirm) — e.g. after
         // addOrder() bounces them to re-confirm a price that moved.
-        if ($this->resumeCommittedCheckout()) {
+        if ($this->resumeCommittedCheckout() || $this->resumeDraft()) {
             return;
         }
 
@@ -243,6 +252,7 @@ class CheckoutWizard extends BaseFrontComponent
         }
         // WHY: processDataTotal() reads session('shippingMethod') — must be set before confirm render.
         $this->checkoutState()->setShippingMethod($this->pluginKeyOf($this->shippingMethod));
+        $this->saveDraft();
     }
 
     /**
@@ -297,7 +307,9 @@ class CheckoutWizard extends BaseFrontComponent
     {
         return RateRequestFactory::fromCheckout(
             $this->addressBlock(),
-            (array) ($this->checkoutState()->lines() ?? []),
+            // WHY collect(): in the request that opens the page the lines are a Collection, later an array;
+            // a cast would turn the Collection into its inner properties.
+            collect($this->checkoutState()->lines() ?? [])->all(),
             ShippingCheckout::storeId(),
             $this->paymentMethod,
         );
@@ -335,6 +347,7 @@ class CheckoutWizard extends BaseFrontComponent
     public function selectPayment(string $key): void
     {
         $this->paymentMethod = (string) gp247_text_plain(data: $key, stripTags: true);
+        $this->saveDraft();
     }
 
     /**
@@ -389,12 +402,7 @@ class CheckoutWizard extends BaseFrontComponent
             return false;
         }
 
-        foreach ([
-            'first_name', 'last_name', 'first_name_kana', 'last_name_kana',
-            'email', 'phone', 'city', 'district', 'ward',
-            'address1', 'address2', 'address3',
-            'postcode', 'country', 'company', 'comment',
-        ] as $field) {
+        foreach (self::DRAFT_FIELDS as $field) {
             $this->{$field} = (string) ($address[$field] ?? '');
         }
 
@@ -407,6 +415,88 @@ class CheckoutWizard extends BaseFrontComponent
         $this->paymentMethod   = (string) ($this->checkoutState()->paymentMethod() ?? '');
         $this->address_process = (string) ($this->checkoutState()->addressProcess() ?? '');
         $this->step = 'confirm';
+        // The marker has done its job: from here the draft says which step the shopper is on.
+        session()->forget('step');
+        $this->saveDraft();
+
+        return true;
+    }
+
+    /**
+     * Keep what the shopper entered so far, so a reload comes back to the same step. Written once
+     * the address step has been left; dropped with the checkout (SessionCheckoutState::WIZARD_KEYS).
+     *
+     * @return void
+     *
+     * @aidlc-story US-LW-checkout-resume
+     */
+    private function saveDraft(): void
+    {
+        if ($this->step === 'address' && !session()->has(self::DRAFT_KEY)) {
+            return;
+        }
+        $draft = ['step' => $this->step, 'shippingMethod' => $this->shippingMethod, 'paymentMethod' => $this->paymentMethod,
+            'address_process' => $this->address_process, 'addressCodes' => $this->addressCodes];
+        foreach (self::DRAFT_FIELDS as $field) {
+            $draft['fields'][$field] = $this->{$field};
+        }
+        session([self::DRAFT_KEY => $draft]);
+    }
+
+    /**
+     * Put a reloaded page back where the shopper was. Every choice is checked again: rates are
+     * quoted anew (from the session cache when nothing changed) and a choice the shop no longer
+     * offers sends the shopper to the step that asks for it.
+     *
+     * @return bool True when there was something to resume.
+     *
+     * @aidlc-story US-LW-checkout-resume
+     */
+    private function resumeDraft(): bool
+    {
+        $draft = session(self::DRAFT_KEY);
+        if (!is_array($draft) || !is_array($draft['fields'] ?? null)) {
+            return false;
+        }
+        foreach (self::DRAFT_FIELDS as $field) {
+            $this->{$field} = (string) ($draft['fields'][$field] ?? '');
+        }
+        $this->address_process = (string) ($draft['address_process'] ?? '');
+        $this->addressCodes = (array) ($draft['addressCodes'] ?? []);
+        $this->paymentMethod = (string) ($draft['paymentMethod'] ?? '');
+        $this->shippingMethod = (string) ($draft['shippingMethod'] ?? '');
+
+        $this->step = $step = (string) ($draft['step'] ?? '');
+        if (!in_array($step, ['shipping', 'payment', 'confirm'], true) || !$this->normalizeAddress()) {
+            $this->step = 'address';
+
+            return true;
+        }
+        if ($this->needsShipping()) {
+            $this->quoteShippingRates();
+            if ($this->shippingMethod !== '') {
+                $this->selectShipping($this->shippingMethod);
+            }
+            if ($this->shippingMethod === '') {
+                $this->step = 'shipping';
+
+                return true;
+            }
+        } elseif ($step === 'shipping') {
+            $step = gp247_config('use_payment') ? 'payment' : 'confirm';
+        }
+        if ($step === 'confirm' && gp247_config('use_payment')
+            && !array_key_exists($this->paymentMethod, gp247_extension_get_via_code(code: 'payment'))) {
+            $step = 'payment';
+        }
+        if ($step === 'payment' && !gp247_config('use_payment')) {
+            $step = 'confirm';
+        }
+        $this->step = $step;
+        if ($step === 'confirm') {
+            $this->commitToSession();
+        }
+        $this->saveDraft();
 
         return true;
     }
@@ -423,6 +513,7 @@ class CheckoutWizard extends BaseFrontComponent
             'payment'  => $this->advanceFromPayment(),
             default    => null,
         };
+        $this->saveDraft();
     }
 
     /**
@@ -436,6 +527,7 @@ class CheckoutWizard extends BaseFrontComponent
             'shipping' => 'address',
             default    => 'address',
         };
+        $this->saveDraft();
     }
 
     // -------------------------------------------------------------------------

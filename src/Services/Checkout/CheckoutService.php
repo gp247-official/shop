@@ -348,6 +348,11 @@ class CheckoutService
         if (($unavailable = $this->unavailableLine($dataCheckout)) !== null) {
             return PlaceOrderResult::refused(PlaceOrderResult::PRODUCT_UNAVAILABLE, $unavailable);
         }
+        // The cart checks this before the checkout starts, but the cart can change in another tab.
+        $short = $this->minimumShortfall($this->qtyByProduct($dataCheckout));
+        if ($short !== []) {
+            return PlaceOrderResult::refused(PlaceOrderResult::PRODUCT_UNAVAILABLE, $this->minimumMessage($short));
+        }
         // A carrier that cannot price this parcel refuses the order instead of billing nothing.
         if ($needsShipping && ShippingCheckout::isUnquotable((string) $read['shipping'])) {
             return PlaceOrderResult::refused(PlaceOrderResult::SHIPPING_UNQUOTABLE);
@@ -412,6 +417,20 @@ class CheckoutService
         }
 
         return null;
+    }
+
+    /**
+     * @param array<string, mixed> $short [productId => minimum] from minimumShortfall().
+     * @return string Names the first product and its minimum.
+     *
+     * @aidlc-story US-LW-checkout-resume
+     */
+    private function minimumMessage(array $short): string
+    {
+        $productId = array_key_first($short);
+        $sku = (string) ShopProduct::where('id', $productId)->value('sku');
+
+        return trim($sku . ': ' . gp247_language_render('cart.minimum_value', ['value' => $short[$productId]]), ': ');
     }
 
     /**
@@ -697,7 +716,7 @@ class CheckoutService
 
     /**
      * End the checkout: forget methods, totals, lines, store, order data and the token, and
-     * the shipping rate snapshot + quotes. The address, step marker and address_process stay.
+     * the shipping rate snapshot + quotes. The address and address_process stay.
      *
      * @return void
      */

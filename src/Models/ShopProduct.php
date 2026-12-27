@@ -1395,10 +1395,14 @@ class ShopProduct extends Model
         //Filter with range price
         if ($this->gp247_range_price) {
             $price = explode('__', $this->gp247_range_price);
-            $rangePrice['min'] = $price[0] ?? 0;
-            $rangePrice['max'] = $price[1] ?? 0;
-            if ($rangePrice['max']) {
-                $query = $query->whereBetween($table.'.price', $rangePrice);
+            $min = is_numeric($price[0] ?? null) ? (float) $price[0] : 0.0;
+            $max = is_numeric($price[1] ?? null) ? (float) $price[1] : 0.0;
+            // Either end alone is a filter too: "from 100" has no upper limit.
+            if ($min > 0) {
+                $query = $query->where($table.'.price', '>=', $min);
+            }
+            if ($max > 0) {
+                $query = $query->where($table.'.price', '<=', $max);
             }
         }
         //Filter with supplier
@@ -1477,6 +1481,10 @@ class ShopProduct extends Model
             if (!$ckeckId) {
                 $query = $query->orderBy($this->getTable().'.created_at', 'desc');
             }
+            // WHY the id last: products imported in the same second share sort and date, and a tie has no
+            // order of its own — page 2 repeated products of page 1 and missed others. Ascending, because
+            // that is how InnoDB ends the listing indexes: the sort still follows the index.
+            $query = $query->orderBy($this->getTable().'.id');
         }
 
         return $query;

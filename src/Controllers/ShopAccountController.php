@@ -8,6 +8,7 @@ use GP247\Front\Controllers\RootFrontController;
 use GP247\Core\Models\AdminCountry;
 use GP247\Shop\Models\ShopOrder;
 use GP247\Shop\Models\ShopOrderStatus;
+use GP247\Shop\Models\ShopPaymentStatus;
 use GP247\Shop\Models\ShopShippingStatus;
 use GP247\Shop\Models\ShopCustomer;
 use GP247\Core\Models\AdminCustomField;
@@ -21,6 +22,9 @@ use GP247\Shop\Controllers\Auth\AuthTrait;
 class ShopAccountController extends RootFrontController
 {
     use AuthTrait;
+
+    /** Orders per page of the order history. */
+    private const ORDERS_PER_PAGE = 20;
 
     public function __construct()
     {
@@ -257,7 +261,7 @@ class ShopAccountController extends RootFrontController
                 [
                 'title'       => gp247_language_render('customer.order_history'),
                 'statusOrder' => $statusOrder,
-                'orders'      => (new ShopOrder)->setCustomerId($customer->id)->getData(),
+                'orders'      => (new ShopOrder)->setCustomerId($customer->id)->setLimit(self::ORDERS_PER_PAGE)->setPaginate()->getData(),
                 'customer'    => $customer,
                 'layout_page' => ShopLayoutPage::Profile->value,
                 'breadcrumbs' => [
@@ -294,6 +298,7 @@ class ShopAccountController extends RootFrontController
             'title'           => $title,
             'statusOrder'     => $statusOrder,
             'statusShipping'  => $statusShipping,
+            'statusPayment'   => ShopPaymentStatus::getIdAll(),
             'countries'       => AdminCountry::getCodeAll(),
             'attributesGroup' => $attributesGroup,
             'order'           => $order,

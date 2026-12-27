@@ -95,6 +95,25 @@ final class Tokenizer
     }
 
     /**
+     * The keyword as one code, when it reads like a product code whose short parts queryTerms() drops:
+     * `SAMPLE-2-1` → `sample21`. SKUs are indexed in this form too.
+     *
+     * @param string $keyword
+     * @return string|null Null for words, phrases and codes that keep all their parts.
+     */
+    public static function codeTerm(string $keyword): ?string
+    {
+        $words = self::words(self::normalize(trim($keyword)));
+        $short = array_filter($words, static fn (string $w): bool => mb_strlen($w) === 1);
+        // A digit tells a code from a word such as "t-shirt", which is looked for in names.
+        if (count($words) < 2 || $short === [] || preg_match('/\s/u', trim($keyword)) === 1 || preg_match('/\d/', $keyword) !== 1) {
+            return null;
+        }
+
+        return self::compact($keyword);
+    }
+
+    /**
      * Compact form of a code (SKU): normalised and every separator removed — `ZZ-BYSKU-001` → `zzbysku001`.
      *
      * @param string $code

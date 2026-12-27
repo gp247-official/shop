@@ -154,6 +154,7 @@ class ShopServiceProvider extends ServiceProvider
             // How long shop data is kept, and the sign-in that keeps an unused account (US-personal-data-retention-inactive-accounts).
             \GP247\Shop\Privacy\ShopRetention::register();
             \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Login::class, [\GP247\Shop\Privacy\CustomerActivity::class, 'onLogin']);
+            \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Login::class, [\GP247\Shop\Services\MergeCartOnSignIn::class, 'handle']);
             // The erasure box polls its progress every second: not an operation worth a log row each.
             $logExcept = (string) config('gp247-config.admin.admin_log_livewire_except', \GP247\Core\AdminShell\Support\LivewireOperationLog::DEFAULT_EXCEPT);
             if (!in_array('tickErasure', array_map('trim', explode(',', $logExcept)), true)) {
@@ -329,6 +330,11 @@ class ShopServiceProvider extends ServiceProvider
         $append('gp247-config.front.seo_noindex_query_params', [
             'filter_sort', 'price', 'brand', 'keyword',
         ]);
+        // A payment under way can be finished while the store is in maintenance.
+        config(['gp247-config.front.maintenance_open_routes' => array_merge(
+            (array) config('gp247-config.front.maintenance_open_routes', []),
+            [[\GP247\Shop\Support\PaymentDuringMaintenance::class, 'allows']]
+        )]);
         // Content with its own SEO values (US-SEO-content-type-registry, ADR-seo-content-meta-table).
         config(['gp247-config.front.seo_content_types' => array_merge(
             (array) config('gp247-config.front.seo_content_types', []),

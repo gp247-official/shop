@@ -37,6 +37,15 @@ class DatabaseDriver implements ProductSearchDriver
     public function search(ProductSearchQuery $query): ProductSearchResult
     {
         $db = DB::connection(GP247_DB_CONNECTION);
+        // WHY: the terms of SAMPLE-2-1 are just "sample" (single characters are dropped), which listed every
+        // SAMPLE product. When that very code exists it is what was asked for; otherwise search by terms.
+        $code = Tokenizer::codeTerm($query->keyword);
+        if ($code !== null && $query->terms !== [$code]) {
+            $codeIds = $this->expand($code);
+            if ($codeIds !== [] && $this->postings($db, $query, $codeIds)->exists()) {
+                return $this->search(new ProductSearchQuery($query->keyword, [$code], $query->lang, $query->storeId, $query->context, $query->limit));
+            }
+        }
         $sets = [];
         foreach ($query->terms as $term) {
             $termIds = $this->expand($term);
