@@ -41,6 +41,7 @@ Route::group(
         $router->get('/'.$prefixCustomerChangePwd.$suffix, $customerController.'@changePassword')
             ->name('customer.change_password');
         $router->post('/change_password', $customerController.'@postChangePassword')
+            ->middleware('throttle:gp247-web-account')
             ->name('customer.post_change_password');
         $router->get('/'.$prefixCustomerChangeInfo.$suffix, $customerController.'@changeInfomation')
             ->name('customer.change_infomation');
@@ -70,6 +71,7 @@ Route::group(
         $router->get('/email/verify', $customerController.'@verification')
             ->name('customer.verify');
         $router->post('/email/verify', $customerController.'@resendVerification')
+            ->middleware('throttle:gp247-web-account')
             ->name('customer.verify_resend');
     }
 );

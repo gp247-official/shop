@@ -3,6 +3,7 @@
 namespace GP247\Shop\Tests\Feature\ShopAdmin;
 
 use GP247\Core\Models\AdminStore;
+use GP247\Core\Testing\InteractsWithAdminUser;
 use GP247\Shop\Admin\Models\AdminCustomer;
 use GP247\Shop\Admin\Models\AdminOrder;
 use GP247\Shop\Admin\Models\AdminProduct;
@@ -24,6 +25,7 @@ use GP247\Shop\Tests\TestCase;
 class DashboardStoreScopeTest extends TestCase
 {
     use DatabaseTransactions;
+    use InteractsWithAdminUser;
     use MakesShopOrders;
 
     /** @var string */
@@ -49,6 +51,7 @@ class DashboardStoreScopeTest extends TestCase
             $this->markTestSkipped('gp247/shop package is not installed in this app.');
         }
 
+        $this->asUser(administrator: true);
         $this->marker = 'ZZDash' . substr(uniqid(), -6);
         $this->storeA = (string) $this->makeStore()->id;
         $this->storeB = (string) $this->makeStore()->id;
@@ -100,6 +103,21 @@ class DashboardStoreScopeTest extends TestCase
 
         // Stat order is fixed by the block: orders, products, customers.
         $this->assertSame(['3', '2', '1'], $values[1]);
+    }
+
+    /** @aidlc-story US-admin-shell-home-blocks-by-permission */
+    public function test_the_home_page_shows_a_block_only_to_those_who_may_open_its_screen(): void
+    {
+        $home = static fn () => \Livewire\Livewire::test(\GP247\Core\AdminShell\Http\Livewire\Dashboard::class);
+        $home()->assertSee($this->marker . 'OrderA')->assertSee($this->marker . 'CustA');
+
+        $this->asUser(slugs: ['admin_news']);
+        $home()->assertDontSee($this->marker . 'OrderA')->assertDontSee($this->marker . 'CustA')
+            ->assertDontSee(gp247_language_render('admin.dashboard.total_order'));
+
+        $this->asUser(slugs: ['admin_order']);
+        $home()->assertSee($this->marker . 'OrderA')->assertDontSee($this->marker . 'CustA')
+            ->assertSee(gp247_language_render('admin.dashboard.total_order'))->assertDontSee(gp247_language_render('admin.dashboard.total_customer'));
     }
 
     public function test_latest_orders_block_hides_other_store_orders(): void

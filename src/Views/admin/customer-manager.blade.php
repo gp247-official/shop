@@ -137,7 +137,14 @@
                                     @default
                                         {{-- Typed inputs (number/date/month/week/time/email/password/url/color) use
                                              the option name as the native input type; unknown/empty falls back to text. --}}
-                                        <input type="{{ $field->option ?: 'text' }}" wire:model="customFields.{{ $field->code }}" class="{{ $inputCls }}">
+                                        <input type="{{ $field->option ?: 'text' }}" wire:model="customFields.{{ $field->code }}" class="{{ $inputCls }}"
+                                            @if ($field->option === 'password') autocomplete="new-password" @if (!empty($customFieldSaved[$field->code])) placeholder="••••••••" @endif @endif>
+                                        @if (!empty($customFieldSaved[$field->code]))
+                                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ gp247_language_quickly('admin.custom_field.secret_saved', 'A value is saved. Leave empty to keep it.') }}</p>
+                                            @if (empty($field->required))
+                                                <x-gp247::checkbox :label="gp247_language_quickly('admin.custom_field.secret_clear', 'Remove the saved value')" wire:model="customFields.{{ $field->code }}__clear" value="1" />
+                                            @endif
+                                        @endif
                                 @endswitch
                                 @error('customFields.' . $field->code)<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
                             </div>

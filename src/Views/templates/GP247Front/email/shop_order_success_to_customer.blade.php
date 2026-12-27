@@ -9,7 +9,9 @@
             <p style="margin: 5px 0;"><strong>{{gp247_language_render('order.address')}}:</strong> {{$address}}</p>
             <p style="margin: 5px 0;"><strong>{{gp247_language_render('order.phone')}}:</strong> {{$phone}}</p>
             <p style="margin: 5px 0;"><strong>{{gp247_language_render('order.currency')}}:</strong> {{$currency}}</p>
+            @if (!empty($comment))
             <p style="margin: 5px 0;"><strong>{{gp247_language_render('order.order_note')}}:</strong> {{$comment}}</p>
+            @endif
         </div>
     </div>
 

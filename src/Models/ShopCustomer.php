@@ -103,8 +103,10 @@ class ShopCustomer extends Authenticatable
         // (US-LW-password-change-revokes-api-sessions). The API password change spares its
         // own session through ApiSessions::keeping(); method_exists keeps this shop working
         // on a core that predates it (it then revokes everything).
+        static::updating(fn ($customer) => \GP247\Core\Support\PasswordSession::changing($customer));
         static::updated(function ($customer) {
             if ($customer->wasChanged('password')) {
+                \GP247\Core\Support\PasswordSession::changed('customer', 'customer_password', $customer);
                 $sessions = \GP247\Core\Api\Support\ApiSessions::class;
                 $sessions::revokeAll($customer, method_exists($sessions, 'keptTokenId') ? $sessions::keptTokenId() : null);
             }

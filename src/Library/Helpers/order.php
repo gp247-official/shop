@@ -63,6 +63,12 @@ if (!function_exists('gp247_order_process_after_success') && !in_array('gp247_or
                     gp247_mail_send(gp247_shop_mail_view('email.shop_order_success_to_admin'), $dataView, $config, []);
                 }
 
+                // WHY: a guest types any address, so the note would carry a stranger's text to
+                // somebody else's inbox under the shop's name. The shop's own mail keeps it.
+                if (empty($data['customer_id'])) {
+                    $dataView['comment'] = '';
+                }
+
                 // Send mail order success to customer
                 if (gp247_config('order_success_to_customer') && $data['email']) {
                     $config = [

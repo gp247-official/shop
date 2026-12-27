@@ -34,6 +34,7 @@ Route::group(
         $router->get('/register'.$suffix, $registerController.'@showRegisterFormProcessFront')
             ->name('customer.register');
         $router->post('/register'.$suffix, $registerController.'@register')
+            ->middleware('throttle:gp247-web-account')
             ->name('customer.postRegister');
     }
 );
@@ -47,6 +48,7 @@ Route::group(
         $router->get('/forgot'.$suffix, $forgotController.'@showLinkRequestFormProcessFront')
             ->name('customer.forgot');
         $router->post('/password/email', $forgotController.'@sendResetLinkEmail')
+            ->middleware('throttle:gp247-web-account')
             ->name('customer.password_email');
     }
 );
@@ -60,6 +62,7 @@ Route::group(
         $router->get('/password/reset/{token}', $resetController.'@showResetFormProcessFront')
             ->name('customer.password_reset');
         $router->post('/password/reset', $resetController.'@reset')
+            ->middleware('throttle:gp247-web-account')
             ->name('customer.password_request');
     }
 );

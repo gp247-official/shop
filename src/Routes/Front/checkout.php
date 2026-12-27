@@ -35,6 +35,10 @@ Route::group(
         $router->get($prefixCartCheckoutConfirm.$suffix, $cartController.'@getCheckoutConfirmFront')
             ->name('checkout.confirm');
 
+        // Captcha before the order is placed (only when the shop asks for one at checkout)
+        $router->get('/checkout-captcha'.$suffix, $cartController.'@checkoutCaptcha')
+            ->name('checkout.captcha');
+
         //Add order
         $router->post('/order-add', $cartController.'@addOrder')
             ->middleware('throttle:10,1')

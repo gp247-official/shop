@@ -57,16 +57,15 @@ class ForgotPasswordController extends RootFrontController
                         ->withInput();
         }
 
-        // We will send the password reset link to this user. Once we have attempted
-        // to send the link, we will examine the response then see the message we
-        // need to show to the user. Finally, we'll send out a proper response.
-        $response = $this->broker()->sendResetLink(
-            $this->credentials($request)
-        );
+        // One answer whether or not the address has an account, given before the mail is sent, so
+        // neither the text nor the time tells which addresses exist (US-CMP-account-probe-protection).
+        $credentials = ['email' => (string) $request->input('email')];
+        \GP247\Core\Support\AfterResponse::run(fn () => $this->broker()->sendResetLink($credentials));
 
-        return $response == \Illuminate\Support\Facades\Password::RESET_LINK_SENT
-                    ? $this->sendResetLinkResponse($request, $response)
-                    : $this->sendResetLinkFailedResponse($request, $response);
+        return back()->with('status', gp247_language_quickly(
+            'customer.password_reset_sent',
+            'If this address has an account, a link to reset the password is on its way.'
+        ));
     }
 
 

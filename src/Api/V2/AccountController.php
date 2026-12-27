@@ -6,6 +6,7 @@ use GP247\Core\Api\Support\ApiErrorResponder;
 use GP247\Core\Api\Support\ApiLoginThrottle;
 use GP247\Core\Api\Support\ApiSessions;
 use GP247\Core\Api\Support\LoginChallenges;
+use GP247\Core\Support\AfterResponse;
 use GP247\Shop\Api\V2\Resources\ShopResources;
 use GP247\Shop\Models\ShopCustomer;
 use GP247\Shop\Services\CustomerAccountService;
@@ -60,12 +61,9 @@ class AccountController extends MemberController
     public function forgotPassword(Request $request)
     {
         $this->accounts()->forgotValidator($request->all())->validate();
-        try {
-            Password::broker('customer_password')->sendResetLink(['email' => (string) $request->input('email')]);
-        } catch (\Throwable $e) {
-            // WHY: a mail failure must not reveal that the account exists.
-            gp247_report($e);
-        }
+        $email = (string) $request->input('email');
+        // WHY after the answer: neither a mail failure nor the time it takes may tell that the account exists.
+        AfterResponse::run(fn () => Password::broker('customer_password')->sendResetLink(['email' => $email]));
 
         return response()->json(['data' => ['sent' => true]]);
     }

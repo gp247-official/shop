@@ -297,6 +297,9 @@
             @csrf
             {{-- WHY: addOrder() checks request()->all() is truthy before reading session data.
                  A bare @csrf is sufficient — the _token key makes $data non-empty. --}}
+            @if (($viewCaptcha ?? '') !== '')
+            <div class="mb-4" wire:ignore data-testid="checkout-confirm-captcha">{!! $viewCaptcha ?? '' !!}</div>
+            @endif
             <div class="flex justify-between">
                 <button wire:click="prevStep" class="btn-ghost" type="button">&lsaquo; {{ gp247_language_quickly('action.back', 'Back') }}</button>
                 <button type="submit" class="btn-primary">

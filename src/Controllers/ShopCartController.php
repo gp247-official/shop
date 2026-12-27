@@ -22,6 +22,9 @@ class ShopCartController extends RootFrontController
     /** Order whose purchase event waits for its money to arrive. */
     private const SESSION_PURCHASE_WAITING = 'orderPurchaseWaiting';
 
+    /** The captcha of the page-by-page checkout was answered; good for one order. */
+    private const CAPTCHA_PASSED = 'gp247_checkout_captcha_passed';
+
     const ORDER_STATUS_NEW = CheckoutService::ORDER_STATUS_NEW;
     const PAYMENT_UNPAID   = CheckoutService::PAYMENT_UNPAID;
     const SHIPPING_NOTSEND = CheckoutService::SHIPPING_NOTSEND;
@@ -340,6 +343,10 @@ class ShopCartController extends RootFrontController
                 ->withErrors($addressResolution->errors);
         }
 
+        if (isset($validate['captcha_field'])) {
+            session()->put(self::CAPTCHA_PASSED, true);
+        }
+
         //Set session shippingMethod
         if (\GP247\Shop\Shipping\ShippingCheckout::required()) {
             $this->checkoutState()->setShippingMethod(request('shippingMethod'));
@@ -522,6 +529,10 @@ class ShopCartController extends RootFrontController
      */
     public function addOrder(Request $request)
     {
+        if ($this->captchaStopsOrder($request)) {
+            return redirect(gp247_route_front('checkout.captcha'))->with(['captcha_failed' => true]);
+        }
+
         $result = $this->checkoutService()->placeOrder(CheckoutContext::fromRequest($request));
         if (!$result->isPlaced()) {
             return $this->placeOrderRedirect($result);
@@ -535,6 +546,69 @@ class ShopCartController extends RootFrontController
         }else{
             return $this->completeOrder();
         }
+    }
+
+    /**
+     * Whether the shop asks for a captcha at checkout and this submit carries no valid answer.
+     * An order already placed for this checkout is not asked again: its answer was used up.
+     *
+     * @param Request $request
+     * @return bool
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-checkout-captcha
+     */
+    private function captchaStopsOrder(Request $request): bool
+    {
+        $captcha = gp247_captcha_method();
+        if (!$captcha || !in_array('checkout', gp247_captcha_page())) {
+            return false;
+        }
+        $token = $this->checkoutState()->token();
+        if (empty($token) || ShopOrder::where('checkout_token', $token)->exists()) {
+            return false;
+        }
+        // Answered on the address screen of a template that still uses the page-by-page checkout.
+        if ($request->session()->pull(self::CAPTCHA_PASSED) === true) {
+            return false;
+        }
+
+        return Validator::make(
+            ['captcha_field' => $request->input($captcha->getField())],
+            ['captcha_field' => ['required', 'string', new \GP247\Core\Rules\CaptchaRule]]
+        )->fails();
+    }
+
+    /**
+     * The captcha on a page of its own, just before the order is placed: for a template whose
+     * confirm step does not show it, and after a missing or wrong answer.
+     *
+     * @return mixed
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-storefront-checkout-captcha
+     */
+    public function checkoutCaptcha(...$params)
+    {
+        if (GP247_SEO_LANG) {
+            gp247_lang_switch($params[0] ?? '');
+        }
+        $viewCaptcha = gp247_captcha_processview('checkout', gp247_language_render('cart.checkout'));
+        if ($viewCaptcha === '' || empty($this->checkoutState()->token()) || !count($this->checkoutState()->lines() ?? [])) {
+            return redirect(gp247_route_front('checkout'));
+        }
+        $view = gp247_shop_process_view($this->GP247TemplatePath, 'screen.shop_checkout_captcha');
+        gp247_check_view($view);
+
+        return view($view, [
+            'title'       => gp247_language_render('checkout.page_title'),
+            'viewCaptcha' => $viewCaptcha,
+            'failed'      => (bool) session('captcha_failed'),
+            'layout_page' => ShopLayoutPage::CheckoutConfirm->value,
+            'breadcrumbs' => [
+                ['url' => '', 'title' => gp247_language_render('checkout.page_title')],
+            ],
+        ]);
     }
 
     /**

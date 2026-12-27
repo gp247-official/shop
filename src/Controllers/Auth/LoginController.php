@@ -6,10 +6,13 @@ namespace GP247\Shop\Controllers\Auth;
 use GP247\Shop\Support\ShopLayoutPage;
 use GP247\Front\Controllers\RootFrontController;
 use GP247\Core\Models\AdminCountry;
+use GP247\Core\Support\LoginThrottle;
+use GP247\Shop\Models\ShopCustomer;
 use Illuminate\Foundation\Auth\AuthenticatesUsers;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 
 class LoginController extends RootFrontController
@@ -26,6 +29,9 @@ class LoginController extends RootFrontController
      */
 
     use AuthenticatesUsers;
+
+    /** @var int|null Seconds until the next attempt, when the limit is reached. */
+    private ?int $retryAfter = null;
 
     /**
      * Where to redirect users after login.
@@ -58,10 +64,75 @@ class LoginController extends RootFrontController
             'email'    => 'required|string|email',
             'password' => 'required|string',
         ], $messages);
-        if ($validator->fails()) {
-            return redirect()->back()->withErrors($validator)->withInput();
-        }
-        return $validator;
+        $validator->validate();
+    }
+
+    /**
+     * Sign-in attempts are counted per account and per IP on the counters of the API login
+     * (LoginThrottle), so trying one password on many addresses stops too.
+     *
+     * @param Request $request
+     * @return bool
+     *
+     * @aidlc-story US-CMP-account-probe-protection
+     */
+    protected function hasTooManyLoginAttempts(Request $request)
+    {
+        $this->retryAfter = LoginThrottle::hit($request, 'customer', $this->loginSubject($request));
+
+        return $this->retryAfter !== null;
+    }
+
+    /**
+     * The attempt was already counted before the password was checked.
+     *
+     * @param Request $request
+     * @return void
+     */
+    protected function incrementLoginAttempts(Request $request)
+    {
+    }
+
+    /**
+     * @param Request $request
+     * @return void
+     */
+    protected function clearLoginAttempts(Request $request)
+    {
+        LoginThrottle::succeeded($request, 'customer', $this->loginSubject($request));
+    }
+
+    /**
+     * LoginThrottle has already written the refused sign-in to the log.
+     *
+     * @param Request $request
+     * @return void
+     */
+    protected function fireLockoutEvent(Request $request)
+    {
+    }
+
+    /**
+     * @param Request $request
+     * @return never
+     * @throws ValidationException
+     */
+    protected function sendLockoutResponse(Request $request)
+    {
+        throw ValidationException::withMessages([
+            $this->username() => [trans('auth.throttle', ['seconds' => $this->retryAfter, 'minutes' => ceil($this->retryAfter / 60)])],
+        ])->status(429);
+    }
+
+    /**
+     * @param Request $request
+     * @return string
+     */
+    private function loginSubject(Request $request): string
+    {
+        $email = (string) $request->input('email');
+
+        return LoginThrottle::subject(ShopCustomer::where('email', $email)->value('id'), $email);
     }
 
     /**

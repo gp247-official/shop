@@ -68,6 +68,19 @@ class OrderMailAmountsTest extends TestCase
         }
     }
 
+    public function test_the_note_of_a_guest_goes_to_the_shop_only(): void
+    {
+        $line = ['price' => 25, 'qty' => 1, 'total_price' => 25];
+
+        $guest = $this->sent(['subtotal' => 25, 'total' => 25, 'customer_id' => 0, 'comment' => 'ZZ visit my site'], $line);
+        $this->assertCount(2, $guest);
+        $this->assertStringContainsString('ZZ visit my site', $guest[0]);
+        $this->assertStringNotContainsString('ZZ visit my site', $guest[1]);
+
+        $member = $this->sent(['subtotal' => 25, 'total' => 25, 'customer_id' => 'CUS-zz', 'comment' => 'ZZ after 6pm'], $line);
+        $this->assertStringContainsString('ZZ after 6pm', $member[1]);
+    }
+
     public function test_a_line_of_a_thousand_units_and_a_fractional_one_are_mailed_as_ordered(): void
     {
         $bodies = $this->sent(['subtotal' => 12000, 'total' => 12000], ['price' => 10, 'qty' => 1200, 'total_price' => 12000]);

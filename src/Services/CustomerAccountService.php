@@ -31,6 +31,12 @@ class CustomerAccountService
     private const PROTECTED_KEYS = ['id', 'status', 'store_id', 'email_verified_at', 'remember_token', 'provider', 'provider_id', 'address_id'];
 
     /**
+     * Fields the customer sees on the profile but only the shop changes. WHY e-mail: a verified
+     * customer could move the account to somebody else's address and stay "verified".
+     */
+    private const PROFILE_READ_ONLY = ['email', 'group'];
+
+    /**
      * Validator of the registration form (incl. custom fields and, when enabled for
      * the `register` page, the captcha).
      *
@@ -47,7 +53,21 @@ class CustomerAccountService
         $mapping['validate']['password'] = $this->newPasswordRule();
         [$data, $rules] = $this->withCaptcha($data, $mapping['validate'], 'register');
 
-        return Validator::make($data, $rules, $mapping['messages']);
+        // WHY last: "already taken" tells that an address has an account, so it is only said once
+        // everything else, the captcha included, is right (US-CMP-account-probe-protection).
+        $unique = '|unique:"' . ShopCustomer::class . '",email';
+        $checkTaken = is_string($rules['email'] ?? null) && str_ends_with($rules['email'], $unique);
+        if ($checkTaken) {
+            $rules['email'] = substr($rules['email'], 0, -strlen($unique));
+        }
+
+        return Validator::make($data, $rules, $mapping['messages'])->after(function ($validator) use ($data, $unique, $checkTaken, $mapping): void {
+            if (!$checkTaken || $validator->errors()->isNotEmpty() || empty($data['email'])) {
+                return;
+            }
+            $taken = Validator::make(['email' => $data['email']], ['email' => ltrim($unique, '|')], $mapping['messages']);
+            $validator->errors()->merge($taken->errors());
+        });
     }
 
     /**
@@ -90,7 +110,7 @@ class CustomerAccountService
         $data = $this->profileInput($customer, $data);
         $mapping = gp247_customer_data_edit_mapping($data);
 
-        return Validator::make($data, $mapping['validate'], $mapping['messages']);
+        return Validator::make($data, array_diff_key($mapping['validate'], array_flip(self::PROFILE_READ_ONLY)), $mapping['messages']);
     }
 
     /**
@@ -103,7 +123,7 @@ class CustomerAccountService
     public function updateProfile(ShopCustomer $customer, array $data): ShopCustomer
     {
         $mapping = gp247_customer_data_edit_mapping($this->profileInput($customer, $data));
-        ShopCustomer::updateInfo($mapping['dataUpdate'], $customer->id);
+        ShopCustomer::updateInfo(array_diff_key($mapping['dataUpdate'], array_flip(self::PROFILE_READ_ONLY)), $customer->id);
 
         return $customer->fresh();
     }
@@ -253,7 +273,7 @@ class CustomerAccountService
     private function profileInput(ShopCustomer $customer, array $data): array
     {
         $data = $this->withoutProtected($data);
-        unset($data['password'], $data['password_confirmation']);
+        unset($data['password'], $data['password_confirmation'], $data['email'], $data['group']);
         // WHY: gp247_customer_data_edit_mapping() builds the e-mail unique-ignore-self
         // rule from `id` and 500s without it.
         $data['id'] = $customer->id;

@@ -439,7 +439,7 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
         // instead of the dead getCustomField() loop. The $dataUpdate['fields'] assignment
         // must live OUTSIDE any custom-field-exists guard: previously it sat inside the dead
         // block, so submitted values never reached gp247_custom_field_update() on profile edit.
-        $validate = gp247_custom_field_validate($validate, (new ShopCustomer)->getTable());
+        $validate = gp247_custom_field_validate($validate, (new ShopCustomer)->getTable(), !empty($dataRaw['id']) ? (string) $dataRaw['id'] : null);
         $dataUpdate['fields'] = $dataRaw['fields'] ?? [];
 
         if (!empty($dataRaw['password'])) {

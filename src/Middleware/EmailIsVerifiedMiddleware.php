@@ -28,7 +28,9 @@ class EmailIsVerifiedMiddleware
                     return redirect()->guest(gp247_route_front('customer.verify'));
                 }
             } else {
-                if (in_array($request->route()->getName(), $arrExclude)) {
+                // Nothing left to verify: the notice pages lead to the account. Signing out and the
+                // link of the mail go through — the link also works without a session.
+                if (in_array($request->route()->getName(), ['customer.verify', 'customer.verify_resend'], true)) {
                     return redirect(gp247_route_front('customer.index'));
                 }
             }

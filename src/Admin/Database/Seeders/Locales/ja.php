@@ -352,6 +352,8 @@ return [
     'checkout.title' => 'ご購入手続き',
     'checkout.order_success_msg' => 'ご購入いただきありがとうございます！',
     'checkout.order_success_order_info' => 'ご注文番号 #:order_id',
+    'customer.password_reset_sent' => 'このアドレスのアカウントがある場合、パスワード再設定用のリンクをお送りします。',
+    'checkout.captcha_needed' => 'ロボットではないことを確認してから、注文を確定してください。',
     'checkout.page_title' => 'ご購入手続き',
     'checkout.success_title' => 'ご注文完了',
     'product.name' => '商品名',

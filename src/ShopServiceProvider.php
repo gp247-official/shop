@@ -185,6 +185,14 @@ class ShopServiceProvider extends ServiceProvider
             gp247_add_module('homepage', 'gp247-shop-admin::component.new_order');
             gp247_add_module('homepage', 'gp247-shop-admin::component.new_customer');
             gp247_add_module('homepage', 'gp247-shop-admin::component.top_info');
+            // Who may see these home blocks: whoever may open the screen with the same data.
+            // (top_info filters its own figures.)
+            config(['gp247-config.admin.home_block_screens' => [
+                'gp247-shop-admin::component.order_month'  => 'admin_order.index',
+                'gp247-shop-admin::component.order_year'   => 'admin_order.index',
+                'gp247-shop-admin::component.new_order'    => 'admin_order.index',
+                'gp247-shop-admin::component.new_customer' => 'admin_customer.index',
+            ] + (array) config('gp247-config.admin.home_block_screens', [])]);
 
             try {
                 $this->validationExtend();
@@ -564,6 +572,8 @@ class ShopServiceProvider extends ServiceProvider
         // AdminShellServiceProvider::boot, ADR-001) for the same class of bug.
         \Livewire\Livewire::addPersistentMiddleware([
             CurrencyMiddleware::class,
+            // A locked customer, or one whose password changed, is signed out here too.
+            \GP247\Shop\Middleware\CustomerLockedLogout::class,
         ]);
     }
 

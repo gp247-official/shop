@@ -18,9 +18,12 @@
     // (root/no store = every store). US-SADM-dashboard-store-scope.
     $dashboardStoreId = session('adminStoreId');
 
+    // Each figure is for those who may open its screen.
+    $opens = [\GP247\Core\AdminShell\Support\AdminScreenAccess::class, 'opens'];
+
     $stats = [];
 
-    if ($adminOrder) {
+    if ($adminOrder && $opens('admin_order.index')) {
         $stats[] = [
             'label' => gp247_language_render('admin.dashboard.total_order'),
             'value' => number_format(method_exists($adminOrder, 'getTotalOrder') ? $adminOrder::getTotalOrder($dashboardStoreId) : $adminOrder::count()),
@@ -30,7 +33,7 @@
         ];
     }
 
-    if ($adminProduct) {
+    if ($adminProduct && $opens('admin_product.index')) {
         $stats[] = [
             'label' => gp247_language_render('admin.dashboard.total_product'),
             'value' => number_format(method_exists($adminProduct, 'getTotalProduct') ? $adminProduct::getTotalProduct($dashboardStoreId) : $adminProduct::count()),
@@ -40,7 +43,7 @@
         ];
     }
 
-    if ($adminCustomer) {
+    if ($adminCustomer && $opens('admin_customer.index')) {
         $stats[] = [
             'label' => gp247_language_render('admin.dashboard.total_customer'),
             'value' => number_format(method_exists($adminCustomer, 'getTotalCustomer') ? $adminCustomer::getTotalCustomer($dashboardStoreId) : $adminCustomer::count()),

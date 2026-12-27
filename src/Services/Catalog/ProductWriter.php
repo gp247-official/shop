@@ -89,6 +89,9 @@ class ProductWriter extends CatalogWriter
 
         $form = $this->mergedForm($given, $current);
         $this->assertSameStoreRefs($form, $this->referenceStore($ctx, $options));
+        if (array_key_exists('descriptions', $payload)) {
+            $payload['descriptions'] = $this->acceptedTexts($ctx, (array) $payload['descriptions'], $current);
+        }
 
         return $this->transaction(function () use ($ctx, $payload, $given, $form, $current, $options): ShopProduct {
             $attributes = $this->attributes($form, $current === null ? null : array_keys($given), $this->configStore($ctx, $options));
@@ -122,6 +125,33 @@ class ProductWriter extends CatalogWriter
 
             return $product;
         });
+    }
+
+    /**
+     * The description printed as HTML, checked when the writer is staff and not an administrator.
+     *
+     * @param WriteContext $ctx
+     * @param array<string, array<string, mixed>> $texts lang => field => value
+     * @param ShopProduct|null $current
+     * @return array<string, array<string, mixed>>
+     * @throws \Illuminate\Validation\ValidationException
+     *
+     * @aidlc-story US-CMP-staff-html-no-active-content
+     */
+    private function acceptedTexts(WriteContext $ctx, array $texts, ?ShopProduct $current): array
+    {
+        $writer = $ctx->adminUserId !== null ? \GP247\Core\Models\AdminUser::find($ctx->adminUserId) : null;
+        if ($writer === null || $writer->isAdministrator()) {
+            return $texts;
+        }
+        $stored = $current?->descriptions()->get()->keyBy('lang');
+        foreach ($texts as $lang => $row) {
+            if (is_array($row) && isset($row['content'])) {
+                $texts[$lang]['content'] = \GP247\Core\Support\StaffHtml::accept((string) $row['content'], (string) ($stored[$lang]->content ?? ''), false, "desc.$lang.content");
+            }
+        }
+
+        return $texts;
     }
 
     /**

@@ -807,6 +807,8 @@ class CheckoutWizard extends BaseFrontComponent
             // here keeps Σ(line price) == subtotal (mod 20260825T104547,
             // RISK-TECH-checkout-confirm-price-display-zero).
             'processedItems'  => $this->step === 'confirm' ? gp247_cart_process_data($cartItems) : [],
+            // Printed inside the place-order form; empty unless the shop asks for a captcha at checkout.
+            'viewCaptcha'     => $this->step === 'confirm' ? gp247_captcha_processview('checkout', gp247_language_quickly('checkout.place_order', 'Place order')) : '',
             'attributesGroup' => ShopAttributeGroup::pluck('name', 'id')->all(),
             'customer'        => customer()->user(),
             'countries'       => AdminCountry::getCodeAll(),
