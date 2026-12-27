@@ -185,9 +185,16 @@ class ApiWebhookDeliveryTest extends TestCase
             }
         });
 
-        ApiEvents::record('zztest.changed', 'ZZ-HOOK-8', '1', ['status' => 1]);
+        // One recording in a hundred also prunes old rows, by chance: three in a row that all
+        // query these tables are not chance.
+        $perEvent = [];
+        for ($i = 0; $i < 3; $i++) {
+            $queries = [];
+            ApiEvents::record('zztest.changed', 'ZZ-HOOK-8-' . $i, '1', ['status' => 1]);
+            $perEvent[] = $queries;
+        }
 
-        $this->assertSame([], $queries);
+        $this->assertContains([], $perEvent);
     }
 
     public function test_a_change_rolled_back_leaves_nothing_to_deliver(): void
