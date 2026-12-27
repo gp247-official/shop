@@ -384,7 +384,7 @@ class ProductManager extends ResourcePanel
     {
         $rules = $this->writer()->rules($this->writeContext(), $this->editingId, $this->writeOptions());
 
-        return array_merge($rules, $this->customFieldRules(), $this->compositionRules(), $this->seoRules());
+        return array_merge($rules, $this->writer()->promotionRules($this->form), $this->customFieldRules(), $this->compositionRules(), $this->seoRules());
     }
 
     /**

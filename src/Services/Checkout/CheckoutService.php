@@ -9,6 +9,7 @@ use GP247\Shop\Models\ShopOrder;
 use GP247\Shop\Models\ShopOrderTotal;
 use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Services\CartItem;
+use GP247\Shop\Services\CartOptions;
 use GP247\Shop\Services\CartService;
 use GP247\Shop\Shipping\ShippingCheckout;
 use GP247\Shop\Shipping\ShippingProviderRegistry;
@@ -248,11 +249,28 @@ class CheckoutService
      */
     public function recomputeTotals()
     {
+        $this->refreshLines();
         $totals = ShopOrderTotal::processDataTotal(ShopOrderTotal::getObjectOrderTotal());
         $this->state->setTotals($totals);
         $this->state->ensureToken();
 
         return $totals;
+    }
+
+    /**
+     * Bring the option surcharges of the lines being checked out up to date. A change then
+     * shows as a changed total, which the shopper confirms again.
+     *
+     * @return void
+     *
+     * @aidlc-story US-LW-cart-option-price-current
+     */
+    private function refreshLines(): void
+    {
+        $lines = collect($this->state->lines() ?? [])->map(static fn ($line): CartItem => CartItem::hydrate($line));
+        if (CartOptions::refresh($lines)) {
+            $this->state->setLines($lines);
+        }
     }
 
     /**
@@ -295,6 +313,13 @@ class CheckoutService
             return PlaceOrderResult::refused(PlaceOrderResult::INPUT_EMPTY);
         }
 
+        $this->refreshLines();
+        $needsShipping = ShippingCheckout::required($state->lines() ?? []);
+        if (!$needsShipping) {
+            $state->setShippingMethod(null);
+            ShippingCheckout::forget();
+        }
+
         // Read once, before the checks, like the web flow always did.
         $read = [
             'totals'         => $state->totals() ?? [],
@@ -317,14 +342,14 @@ class CheckoutService
         // WHY again at submit: the choices come from the browser (the wizard keeps them in the
         // page), so an unknown or switched-off method — which bills no delivery at all — or a
         // step skipped on purpose must not reach the order.
-        if (!$this->methodsAreOffered((string) $read['shipping'], (string) $read['payment'])) {
+        if (!$this->methodsAreOffered($needsShipping, (string) $read['shipping'], (string) $read['payment'])) {
             return PlaceOrderResult::refused(PlaceOrderResult::METHOD_UNAVAILABLE);
         }
         if (($unavailable = $this->unavailableLine($dataCheckout)) !== null) {
             return PlaceOrderResult::refused(PlaceOrderResult::PRODUCT_UNAVAILABLE, $unavailable);
         }
         // A carrier that cannot price this parcel refuses the order instead of billing nothing.
-        if (gp247_config('use_shipping') && ShippingCheckout::isUnquotable((string) $read['shipping'])) {
+        if ($needsShipping && ShippingCheckout::isUnquotable((string) $read['shipping'])) {
             return PlaceOrderResult::refused(PlaceOrderResult::SHIPPING_UNQUOTABLE);
         }
 
@@ -348,15 +373,16 @@ class CheckoutService
      * Whether the chosen delivery and payment methods are ones the shop offers right now, each
      * in its own role (an active payment plugin is not a delivery method).
      *
-     * @param string $shipping Delivery plugin key.
-     * @param string $payment  Payment plugin key.
+     * @param bool   $needsShipping Whether anything has to be delivered.
+     * @param string $shipping      Delivery plugin key.
+     * @param string $payment       Payment plugin key.
      * @return bool
      *
      * @aidlc-story US-LW-checkout-server-verified
      */
-    private function methodsAreOffered(string $shipping, string $payment): bool
+    private function methodsAreOffered(bool $needsShipping, string $shipping, string $payment): bool
     {
-        if (gp247_config('use_shipping') && !in_array($shipping, ShippingProviderRegistry::instance()->enabledKeys(), true)) {
+        if ($needsShipping && !in_array($shipping, ShippingProviderRegistry::instance()->enabledKeys(), true)) {
             return false;
         }
 

@@ -308,4 +308,35 @@ class CatalogWriteServiceParityTest extends TestCase
         $this->assertSame(1, $service->addresses()->count());
         $this->assertTrue(Hash::check('Secret-pass-123', (string) $service->fresh()->password));
     }
+
+    /**
+     * A promotion of zero gives the product away and one above the price charges more: both are
+     * typing mistakes, refused where they are made. One saved earlier does not block other edits.
+     *
+     * @aidlc-story US-SADM-catalog-write-service
+     */
+    public function test_a_promotion_must_be_above_zero_and_below_the_price(): void
+    {
+        $category = $this->makeCategory();
+        $payload = fn (string $sku, array $form): array => [
+            'form' => array_merge(['sku' => $sku, 'alias' => strtolower($sku), 'price' => 25, 'category' => [(string) $category->id]], $form),
+            'descriptions' => $this->texts('Promo'),
+        ];
+        foreach ([0, '', 25, 30] as $wrong) {
+            try {
+                (new ProductWriter)->save($this->importContext(), $payload('ZZ-PROMO-BAD', ['promotion_use' => 1, 'price_promotion' => $wrong]));
+                $this->fail('saved with ' . var_export($wrong, true));
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->assertArrayHasKey('form.price_promotion', $e->errors());
+            }
+        }
+        (new ProductWriter)->save($this->importContext(), $payload('ZZ-PROMO-OK', ['promotion_use' => 1, 'price_promotion' => 20]));
+        (new ProductWriter)->save($this->importContext(), $payload('ZZ-PROMO-OFF', ['promotion_use' => 0, 'price_promotion' => 0]));
+        $product = ShopProduct::where('sku', 'ZZ-PROMO-OK')->firstOrFail();
+        $this->assertEqualsWithDelta(20, $product->getRetailPrice(), 0.001);
+
+        $product->promotionPrice()->update(['price_promotion' => 0]);
+        (new ProductWriter)->save($this->importContext(), ['form' => ['stock' => 9]], (string) $product->id);
+        $this->assertEqualsWithDelta(9, (float) $product->fresh()->stock, 0.001);
+    }
 }

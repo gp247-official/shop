@@ -2,6 +2,8 @@
 
 namespace GP247\Shop\Shipping;
 
+use GP247\Shop\Models\ShopProduct;
+use GP247\Shop\Services\CartItem;
 use GP247\Shop\Shipping\Data\RateRequest;
 use GP247\Shop\Shipping\Data\RateSnapshot;
 
@@ -116,6 +118,38 @@ final class ShippingCheckout
     }
 
     /**
+     * Whether this checkout needs a delivery method: the shop delivers, and something in the
+     * cart is not a download.
+     *
+     * @param iterable|null $lines Cart lines (CartItem or their array form); null = the checkout in progress.
+     * @return bool True as well while nothing is known about the cart.
+     *
+     * @aidlc-story US-LW-checkout-nothing-to-ship
+     */
+    public static function required(?iterable $lines = null): bool
+    {
+        if (!gp247_config('use_shipping')) {
+            return false;
+        }
+        $ids = [];
+        foreach ($lines ?? session('dataCheckout') ?? [] as $line) {
+            $ids[] = (string) CartItem::hydrate($line)->id;
+        }
+        if ($ids === []) {
+            return true;
+        }
+        $ids = array_values(array_unique($ids));
+        $types = ShopProduct::whereIn('id', $ids)->pluck('product_type', 'id');
+        foreach ($ids as $id) {
+            if (!$types->has($id) || ShippingItemFactory::isShipped($types->get($id))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * True when the shipping plugin is a contract provider that could not price this
      * checkout: the order must be refused, never billed with the old getInfo() value
      * (which is 0 for contract providers — no free shipping by accident).
@@ -142,7 +176,7 @@ final class ShippingCheckout
 
         return RateRequestFactory::fromCheckout(
             $address,
-            (array) (session('dataCheckout') ?? []),
+            session('dataCheckout') ?? [],
             self::storeId(),
             (string) (session('paymentMethod') ?? ''),
         );

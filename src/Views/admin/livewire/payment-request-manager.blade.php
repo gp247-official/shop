@@ -71,7 +71,7 @@
                     </div>
                     <div>
                         <label class="{{ $labelCls }}">{{ gp247_language_render('admin.payment_request.purpose') }}</label>
-                        <select wire:model.live="form.purpose" data-testid="payment-request-form-purpose" class="{{ $inputCls }}">
+                        <select wire:model.live="form.purpose" data-testid="payment-request-form-purpose" class="{{ $inputCls }}" @disabled($locked)>
                             @foreach ($purposeOptions as $pkey => $plabel)
                                 <option value="{{ $pkey }}">{{ $plabel }}</option>
                             @endforeach
@@ -126,13 +126,13 @@
                             <label class="{{ $labelCls }}">{{ $subjectSpec['label'] }} <span class="text-red-500">*</span></label>
                             <div class="flex gap-2">
                                 @if (count($subjectSpec['types']) > 1)
-                                    <select wire:model="form.subject_type" data-testid="payment-request-form-subject-type" class="{{ $inputCls }}">
+                                    <select wire:model="form.subject_type" data-testid="payment-request-form-subject-type" class="{{ $inputCls }}" @disabled($locked)>
                                         @foreach ($subjectSpec['types'] as $stype => $slabel)
                                             <option value="{{ $stype }}">{{ $slabel }}</option>
                                         @endforeach
                                     </select>
                                 @endif
-                                <input type="text" wire:model="form.subject_id" data-testid="payment-request-form-subject" required
+                                <input type="text" wire:model="form.subject_id" data-testid="payment-request-form-subject" required @disabled($locked)
                                     class="{{ $inputCls }} {{ $errors->has('form.subject_id') ? 'border-red-500' : '' }}">
                             </div>
                             @if ($subjectSpec['help'] !== '')
@@ -143,7 +143,7 @@
                         </div>
                     @else
                         <x-gp247::input :label="gp247_language_render('admin.payment_request.subject')" name="subject_id"
-                            wire:model="form.subject_id" data-testid="payment-request-form-subject" :help="gp247_language_render('admin.payment_request.subject_help')" :error="$errors->first('form.subject_id')" />
+                            wire:model="form.subject_id" data-testid="payment-request-form-subject" :disabled="$locked" :help="gp247_language_render('admin.payment_request.subject_help')" :error="$errors->first('form.subject_id')" />
                     @endif
                     <x-gp247::input type="date" :label="gp247_language_render('admin.payment_request.expires_at')" name="expires_at"
                         wire:model="form.expires_at" :error="$errors->first('form.expires_at')" />

@@ -222,13 +222,19 @@ class AddressService
         if (!$set->hasProvider()) {
             // WHY: on a shop that uses address plugins, an address moved to a country no
             // plugin serves must not keep the codes of its previous values.
-            if ($this->sentAddressField($input) && AddressProviderRegistry::instance()->countries($set->storeId) !== [] && $this->storesMeta()) {
+            if (($this->sentAddressField($input) || $this->countryChanged($input, $current)) && AddressProviderRegistry::instance()->countries($set->storeId) !== [] && $this->storesMeta()) {
                 $data['address_meta'] = null;
             }
 
             return [$validate, $data];
         }
         if (!$this->sentMappedField($set, $input) || !$this->storesMeta()) {
+            // An app that moves the address to another country without sending the rest: the
+            // province and ward codes of the old country mean nothing there.
+            if ($this->countryChanged($input, $current) && $this->storesMeta()) {
+                $data['address_meta'] = null;
+            }
+
             return [$validate, $data];
         }
         $resolution = $this->normalizeSet($set, $input);
@@ -290,6 +296,19 @@ class AddressService
         }
 
         return false;
+    }
+
+    /**
+     * @param array<string, mixed>      $input   Submitted data.
+     * @param array<string, mixed>|null $current Stored address, when known.
+     * @return bool True when the country was sent and differs from the stored one.
+     *
+     * @aidlc-story US-shop-address-structured-meta
+     */
+    private function countryChanged(array $input, ?array $current): bool
+    {
+        return $current !== null && array_key_exists('country', $input)
+            && $this->scalar($input['country']) !== trim((string) ($current['country'] ?? ''));
     }
 
     /**

@@ -56,6 +56,16 @@
                     <td style="padding: 5px 0;"><strong>{{gp247_language_render('order.discount')}}:</strong></td>
                     <td style="text-align: right;">{{$discount}}</td>
                 </tr>
+                <tr>
+                    <td style="padding: 5px 0;"><strong>{{gp247_language_render('order.tax')}}:</strong></td>
+                    <td style="text-align: right;">{{$tax}}</td>
+                </tr>
+                @if ($hasOtherFee)
+                <tr>
+                    <td style="padding: 5px 0;"><strong>{{gp247_language_render('order.totals.other_fee')}}:</strong></td>
+                    <td style="text-align: right;">{{$otherFee}}</td>
+                </tr>
+                @endif
                 <tr style="font-size: 1.2em;">
                     <td style="padding: 10px 0;"><strong>{{gp247_language_render('order.total')}}:</strong></td>
                     <td style="text-align: right;"><strong>{{$total}}</strong></td>

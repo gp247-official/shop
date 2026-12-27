@@ -206,6 +206,48 @@ class ProductWriter extends CatalogWriter
     }
 
     /**
+     * Rule of the promotion price, when the product is on promotion. 0 (often a field left
+     * empty) would give the product away; at or above the price it is no promotion.
+     *
+     * @param array<string, mixed> $form The product form as it would stand after the write.
+     * @return array<string, array<int, \Illuminate\Contracts\Validation\ValidationRule>>
+     *
+     * @aidlc-story US-SADM-catalog-write-service
+     */
+    public function promotionRules(array $form): array
+    {
+        if (empty($form['promotion_use']) || !$this->takesPromotion((int) ($form['kind'] ?? 0))) {
+            return [];
+        }
+        $promotion = $form['price_promotion'] ?? null;
+        $price = (float) ($form['price'] ?? 0);
+        if (is_numeric($promotion) && (float) $promotion > 0 && (float) $promotion < $price) {
+            return [];
+        }
+        return ['form.price_promotion' => [new class implements \Illuminate\Contracts\Validation\ValidationRule {
+            /** Runs on empty values too. */
+            public bool $implicit = true;
+
+            public function validate(string $attribute, mixed $value, \Closure $fail): void
+            {
+                $fail(gp247_language_quickly('admin.product.promotion_price_invalid', 'The promotion price must be greater than 0 and lower than the price.'));
+            }
+        }]];
+    }
+
+    /**
+     * @param int $kind shop_product.kind.
+     * @return bool Whether this kind of product can have a promotion price.
+     */
+    private function takesPromotion(int $kind): bool
+    {
+        return in_array($kind, [
+            (int) (defined('GP247_PRODUCT_SINGLE') ? GP247_PRODUCT_SINGLE : 0),
+            (int) (defined('GP247_PRODUCT_BUILD') ? GP247_PRODUCT_BUILD : 1),
+        ], true);
+    }
+
+    /**
      * Localised field labels keyed by rule path (plain text).
      *
      * @return array<string, string>
@@ -350,6 +392,10 @@ class ProductWriter extends CatalogWriter
         }
         if ($current === null) {
             $rules['desc'] = 'required|array';
+        }
+        // WHY only when given: a promotion saved before this rule must not block changing the stock.
+        if (array_key_exists('promotion_use', $payload['form']) || array_key_exists('price_promotion', $payload['form'])) {
+            $rules += $this->promotionRules($data['form']);
         }
         if ($current === null || array_key_exists('custom_fields', $payload)) {
             $data['custom_fields'] = (array) ($payload['custom_fields'] ?? []);
@@ -587,11 +633,7 @@ class ProductWriter extends CatalogWriter
     private function writePromotion(ShopProduct $product, array $form): void
     {
         $product->promotionPrice()->delete();
-        $applies = in_array((int) $product->kind, [
-            (int) (defined('GP247_PRODUCT_SINGLE') ? GP247_PRODUCT_SINGLE : 0),
-            (int) (defined('GP247_PRODUCT_BUILD') ? GP247_PRODUCT_BUILD : 1),
-        ], true);
-        if (!empty($form['promotion_use']) && $applies) {
+        if (!empty($form['promotion_use']) && $this->takesPromotion((int) $product->kind)) {
             $product->promotionPrice()->create(gp247_text_plain([
                 'price_promotion' => (float) ($form['price_promotion'] ?? 0),
                 'date_start' => !empty($form['price_promotion_start']) ? $form['price_promotion_start'] : null,

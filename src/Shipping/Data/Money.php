@@ -16,6 +16,8 @@ final readonly class Money
 {
     public string $amount;
     public string $currency;
+    /** False when the source gave no usable amount (negative, not a number): 0 is then not a price. */
+    public bool $valid;
 
     /**
      * @param string|int|float $amount   Non-negative amount in $currency.
@@ -25,8 +27,9 @@ final readonly class Money
     {
         // WHY clamp: shipping money is always a magnitude; the sign lives in the order
         // totals formula (ADR shop-admin_money-sign-convention).
-        $this->amount = (is_numeric($amount) && (float) $amount > 0) ? (string) $amount : '0';
+        $this->amount = (is_numeric($amount) && is_finite((float) $amount) && (float) $amount > 0) ? (string) $amount : '0';
         $this->currency = strtoupper(trim($currency));
+        $this->valid = is_numeric($amount) && is_finite((float) $amount) && (float) $amount >= 0;
     }
 
     /**

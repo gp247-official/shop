@@ -2,6 +2,7 @@
 #GP247/Shop/Models/ShopPaymentStatus.php
 namespace GP247\Shop\Models;
 
+use GP247\Shop\Payment\PaymentCurrency;
 use Illuminate\Database\Eloquent\Model;
 
 class ShopPaymentStatus extends Model
@@ -62,12 +63,13 @@ class ShopPaymentStatus extends Model
      * Money is compared to the minor unit, not by float equality (closes F8):
      * received/balance are sums derived from many ledger rows (floats), so they carry
      * accumulated error (100 − 33.33 − 66.67 = 1e-14, not 0). A tolerance of half the
-     * smallest unit (columns are decimal(15,2) → 0.005) keeps a fully-paid order out of
-     * "partial" and a near-zero overpayment out of "refund"
-     * (US-SADM-payment-status-float-tolerance).
+     * smallest unit keeps a fully-paid order out of "partial" and a near-zero overpayment out
+     * of "refund" (US-SADM-payment-status-float-tolerance). The unit is the currency's: line
+     * taxes leave decimals on an order in VND or JPY that nobody can pay.
      *
      * @param float $received Money collected, net of refunds (non-negative magnitude).
      * @param float $balance  Outstanding: total − received (negative means overpaid).
+     * @param string|null $currency Currency of the order; null = two decimals.
      * @return int One of the shop_payment_status row ids.
      *
      * @aidlc-unit shop-admin
@@ -76,10 +78,9 @@ class ShopPaymentStatus extends Model
      * @aidlc-adr shop_order-payment-ledger
      * @aidlc-adr shop-admin_payment-status-enum-alignment
      */
-    public static function deriveFrom(float $received, float $balance): int
+    public static function deriveFrom(float $received, float $balance, ?string $currency = null): int
     {
-        // Half the smallest currency unit (columns are decimal(15,2)).
-        $epsilon = 0.005;
+        $epsilon = self::tolerance($currency);
 
         if (abs($received) < $epsilon) {
             return self::UNPAID;
@@ -87,11 +88,26 @@ class ShopPaymentStatus extends Model
         if ($balance < -$epsilon) {
             return self::REFUND;
         }
-        if (abs($balance) < $epsilon) {
+        if (abs($balance) <= $epsilon) {
             return self::PAID;
         }
 
         return self::PARTIAL;
+    }
+
+    /**
+     * Half the smallest unit of a currency, at least that of the decimal(15,2) columns.
+     *
+     * @param string|null $currency
+     * @return float
+     *
+     * @aidlc-story US-SADM-payment-status-float-tolerance
+     */
+    public static function tolerance(?string $currency): float
+    {
+        $precision = $currency !== null && $currency !== '' ? PaymentCurrency::precision($currency) : 2;
+
+        return max(0.005, 0.5 / (10 ** $precision));
     }
 
     public $table = GP247_DB_PREFIX.'shop_payment_status';

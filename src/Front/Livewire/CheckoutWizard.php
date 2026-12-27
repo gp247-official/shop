@@ -431,8 +431,8 @@ class CheckoutWizard extends BaseFrontComponent
     public function prevStep(): void
     {
         $this->step = match ($this->step) {
-            'confirm'  => gp247_config('use_payment')  ? 'payment'  : (gp247_config('use_shipping') ? 'shipping' : 'address'),
-            'payment'  => gp247_config('use_shipping') ? 'shipping' : 'address',
+            'confirm'  => gp247_config('use_payment')  ? 'payment'  : ($this->needsShipping() ? 'shipping' : 'address'),
+            'payment'  => $this->needsShipping() ? 'shipping' : 'address',
             'shipping' => 'address',
             default    => 'address',
         };
@@ -514,7 +514,7 @@ class CheckoutWizard extends BaseFrontComponent
      */
     private function advanceFromShipping(): void
     {
-        if (gp247_config('use_shipping')) {
+        if ($this->needsShipping()) {
             $this->validate(['shippingMethod' => ['required', Rule::in(array_keys($this->shippingRates))]]);
         }
 
@@ -545,12 +545,24 @@ class CheckoutWizard extends BaseFrontComponent
     }
 
     /**
+     * Whether the cart being checked out has anything to deliver.
+     *
+     * @return bool
+     *
+     * @aidlc-story US-LW-checkout-nothing-to-ship
+     */
+    private function needsShipping(): bool
+    {
+        return \GP247\Shop\Shipping\ShippingCheckout::required($this->checkoutState()->lines() ?? []);
+    }
+
+    /**
      * Determine the next step based on enabled plugins.
      */
     private function nextStepId(): string
     {
         return match ($this->step) {
-            'address'  => gp247_config('use_shipping') ? 'shipping' : (gp247_config('use_payment') ? 'payment' : 'confirm'),
+            'address'  => $this->needsShipping() ? 'shipping' : (gp247_config('use_payment') ? 'payment' : 'confirm'),
             'shipping' => gp247_config('use_payment') ? 'payment' : 'confirm',
             'payment'  => 'confirm',
             default    => 'confirm',
@@ -577,7 +589,7 @@ class CheckoutWizard extends BaseFrontComponent
         $c = fn(string $v): string => (string) gp247_text_plain(data: $v, stripTags: true);
 
         $state = $this->checkoutState();
-        $state->setShippingMethod($c($this->pluginKeyOf($this->shippingMethod)));
+        $state->setShippingMethod($this->needsShipping() ? $c($this->pluginKeyOf($this->shippingMethod)) : '');
         $state->setPaymentMethod($c($this->paymentMethod));
         $state->setAddressProcess($c($this->address_process));
         $state->setShippingAddress([
@@ -847,7 +859,7 @@ class CheckoutWizard extends BaseFrontComponent
      */
     private function loadShippingPlugins(): array
     {
-        if (!gp247_config('use_shipping')) {
+        if (!$this->needsShipping()) {
             return [];
         }
 

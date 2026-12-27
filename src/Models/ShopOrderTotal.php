@@ -298,6 +298,9 @@ class ShopOrderTotal extends Model
     {
         $arrShipping = [];
         $shippingMethod = session('shippingMethod') ?? '';
+        if ($shippingMethod && !\GP247\Shop\Shipping\ShippingCheckout::required()) {
+            return []; // nothing to deliver, whatever an earlier cart had chosen
+        }
         // Standard shipping layer: bill the rate the shopper chose (snapshot), already
         // converted carrier currency → display once by RateService (ADR
         // shop-shipping_rate-snapshot-and-currency). No snapshot ⇒ the getInfo() path below.

@@ -209,7 +209,7 @@ class ShipmentService
                 'tracking_url' => $trackingUrl,
                 'provider_reference' => $result->providerReference,
                 'status' => $result->status->value,
-                'fee' => $result->fee?->value() ?? 0,
+                'fee' => self::usableFee($result->fee) ?? 0,
                 'cod_amount' => $cod->value(),
                 'currency' => $currency,
                 'weight_grams' => $request->totalWeightGrams(),
@@ -464,8 +464,9 @@ class ShipmentService
         }
         $meta['last_event_at'] = $at;
         $changes = ['status' => $event->status->value, 'provider_status' => mb_substr($event->providerStatus, 0, 50), 'meta' => $meta];
-        if ($event->fee !== null) {
-            $changes['fee'] = $event->fee->value();
+        // A fee we cannot store keeps the previous one; the delivery status still counts.
+        if (($fee = self::usableFee($event->fee)) !== null) {
+            $changes['fee'] = $fee;
         }
         if ($event->status === ShipmentStatus::CANCELLED) {
             $changes['cancelled_at'] = now();
@@ -530,7 +531,7 @@ class ShipmentService
             destination: new ShippingAddress(
                 name: (string) ($input['name'] ?? ''),
                 phone: (string) ($input['phone'] ?? ''),
-                country: strtoupper((string) ($order->country ?: 'VN')),
+                country: strtoupper((string) ($order->country ?: ShippingSettings::origin((string) $order->store_id)->country)),
                 province: (string) ($input['province'] ?? ''),
                 district: (string) ($input['district'] ?? ''),
                 ward: (string) ($input['ward'] ?? ''),
@@ -555,6 +556,17 @@ class ShipmentService
     }
 
     /**
+     * @param Money|null $fee Fee reported by the carrier.
+     * @return float|null Null when absent, negative, not a number or too large for the column.
+     *
+     * @aidlc-story US-shop-shipping-tracking-webhook
+     */
+    private static function usableFee(?Money $fee): ?float
+    {
+        return $fee !== null && $fee->valid && $fee->value() <= RateService::MAX_AMOUNT ? $fee->value() : null;
+    }
+
+    /**
      * @param ShopOrder $order    Order.
      * @param string    $currency Order currency.
      * @return array<int, ShippingItem>
@@ -564,12 +576,12 @@ class ShipmentService
         $default = ShippingSettings::defaultWeightGrams((string) $order->store_id);
         $items = [];
         foreach ($order->details as $detail) {
-            $qty = max(1, (int) round((float) $detail->qty));
+            $qty = (float) $detail->qty > 0 ? (float) $detail->qty : 1;
             $value = new Money((string) (float) $detail->price, $currency);
             $product = ShopProduct::find($detail->product_id);
             if ($product === null) {
                 // Product deleted since the order: ship the line with what the order still knows.
-                $items[] = new ShippingItem((string) $detail->name, $qty, $default, $value, (string) ($detail->sku ?? ''));
+                $items[] = new ShippingItem(...[...ShippingItemFactory::parcels($qty, (string) $detail->name, $default, $value), (string) ($detail->sku ?? '')]);
                 continue;
             }
             // One shipping profile for quote and booking (ADR shop-shipping_product-shipping-profile).

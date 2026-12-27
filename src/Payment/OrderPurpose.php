@@ -2,6 +2,9 @@
 
 namespace GP247\Shop\Payment;
 
+use GP247\Shop\Payment\Support\MoneyNotice;
+use GP247\Shop\Models\ShopOrderStatus;
+use GP247\Shop\Payment\Contracts\AnswersPayable;
 use GP247\Shop\Payment\Contracts\PurposeResolver;
 use GP247\Shop\Payment\Contracts\ValidatesRequest;
 use GP247\Shop\Payment\Models\PaymentMovement;
@@ -22,7 +25,7 @@ use GP247\Shop\Models\ShopOrder;
  * @aidlc-story US-SADM-order-payment-request-refund
  * @aidlc-adr payment-request_generic-money-request
  */
-abstract class OrderPurpose implements PurposeResolver, ValidatesRequest
+abstract class OrderPurpose implements PurposeResolver, ValidatesRequest, AnswersPayable
 {
     public const SUBJECT_TYPE = 'shop_order';
 
@@ -120,6 +123,32 @@ abstract class OrderPurpose implements PurposeResolver, ValidatesRequest
     }
 
     /**
+     * The order no longer takes this money when it is gone, cancelled or refunded, or owes less
+     * than the request still asks for (paid another way meanwhile).
+     *
+     * @param PaymentRequest $request
+     * @return string|null
+     *
+     * @aidlc-story US-payment-request-public-pay-page
+     */
+    public function whyNotPayable(PaymentRequest $request): ?string
+    {
+        $order = $this->orderOf($request);
+        if ($order === null) {
+            return 'the order is gone';
+        }
+        if (in_array((int) $order->status, [ShopOrderStatus::CANCELED, ShopOrderStatus::REFUNDED], true)) {
+            return 'the order is cancelled or refunded';
+        }
+        $asked = $request->outstanding();
+        $owed = $this->ceiling($order);
+
+        return $asked > $owed && !PaymentCurrency::same($asked, $owed, (string) $order->currency)
+            ? 'the order owes ' . $owed . ', the request asks for ' . $asked
+            : null;
+    }
+
+    /**
      * @param PaymentRequest $request
      * @return array{label: string, url?: string, suggested_amount: float}|null
      */
@@ -167,6 +196,7 @@ abstract class OrderPurpose implements PurposeResolver, ValidatesRequest
         $order = $this->orderOf($request);
         if ($order === null) {
             gp247_report('[payment-request] request #' . $request->id . ': order ' . $request->subject_id . ' not found — movement #' . $movement->id . ' kept on the request only');
+            MoneyNotice::once('PaymentRequest', (string) $request->id, 'admin.notice.payment_order_missing');
 
             return null;
         }

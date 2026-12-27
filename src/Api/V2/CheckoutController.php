@@ -128,7 +128,7 @@ class CheckoutController extends RootFrontController
         if ($error = $this->prepare($request)) {
             return $error;
         }
-        if (!gp247_config('use_shipping')) {
+        if (!ShippingCheckout::required($this->state()->lines() ?? [])) {
             return response()->json(['data' => ['required' => false, 'rates' => [], 'unquotable' => [], 'selected' => null]]);
         }
         if (!$this->state()->shippingAddress()) {
@@ -158,7 +158,7 @@ class CheckoutController extends RootFrontController
             return $error;
         }
         $request->validate(['rate_id' => 'required|string|max:120']);
-        if (!gp247_config('use_shipping') || !$this->state()->shippingAddress()) {
+        if (!ShippingCheckout::required($this->state()->lines() ?? []) || !$this->state()->shippingAddress()) {
             return $this->unavailable();
         }
         $rateRequest = $this->rateRequest();
@@ -330,7 +330,7 @@ class CheckoutController extends RootFrontController
         if (!$state->shippingAddress()) {
             return ApiErrorResponder::respond(422, 'address_required', 'Set the delivery address first');
         }
-        if (gp247_config('use_shipping') && !$state->shippingMethod()) {
+        if (ShippingCheckout::required($this->state()->lines() ?? []) && !$state->shippingMethod()) {
             return ApiErrorResponder::respond(422, 'shipping_method_required', 'Choose a delivery option first');
         }
         if (gp247_config('use_payment')) {

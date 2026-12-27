@@ -2,6 +2,7 @@
 
 namespace GP247\Shop\Payment;
 
+use GP247\Shop\Payment\Contracts\AnswersPayable;
 use GP247\Shop\Payment\Contracts\PaymentGateway;
 use GP247\Shop\Payment\Contracts\ProvidesRefundSources;
 use GP247\Shop\Payment\Contracts\ValidatesRequest;
@@ -9,8 +10,10 @@ use GP247\Shop\Payment\Gateways\ManualGateway;
 use GP247\Shop\Payment\Models\PaymentMovement;
 use GP247\Shop\Payment\Models\PaymentRequest;
 use GP247\Shop\Payment\Support\CollectResult;
+use GP247\Shop\Payment\Support\MoneyNotice;
 use GP247\Shop\Payment\Support\RefundSource;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 
@@ -128,8 +131,8 @@ class PaymentRequestService
     }
 
     /**
-     * Update the editable fields of a request. Direction, amount and currency are
-     * locked once money has moved.
+     * Update the editable fields of a request. Direction, amount, currency, purpose and
+     * subject are locked once money has moved.
      *
      * @param PaymentRequest       $request
      * @param array<string, mixed> $data
@@ -138,8 +141,29 @@ class PaymentRequestService
      */
     public function update(PaymentRequest $request, array $data): PaymentRequest
     {
+        return DB::connection(GP247_DB_CONNECTION)->transaction(
+            // Under the same lock recordMovement() takes: money cannot arrive between the check and the write.
+            fn (): PaymentRequest => $this->applyUpdate(PaymentRequest::lockForUpdate()->findOrFail($request->id), $data)
+        );
+    }
+
+    /**
+     * @param PaymentRequest       $request Locked row.
+     * @param array<string, mixed> $data
+     * @return PaymentRequest
+     * @throws \LogicException When a locked field would change.
+     */
+    private function applyUpdate(PaymentRequest $request, array $data): PaymentRequest
+    {
         $locked = $request->hasMovements();
         $changes = [];
+        // The money already sits in the ledger of what this request points at: pointing it
+        // elsewhere would send a later refund to the wrong order.
+        foreach ($locked ? ['purpose', 'subject_type', 'subject_id'] : [] as $field) {
+            if (array_key_exists($field, $data) && self::nullable($data[$field]) !== self::nullable($request->{$field})) {
+                throw new \LogicException("Field [{$field}] is locked once money has moved");
+            }
+        }
 
         foreach (['direction', 'amount', 'currency'] as $field) {
             if (!array_key_exists($field, $data)) {
@@ -179,6 +203,12 @@ class PaymentRequestService
         if (array_key_exists('metadata', $data)) {
             $changes['metadata'] = $data['metadata'];
         }
+        if ($locked) {
+            // Only texts and the deadline can change now; what the owner allowed at creation stands.
+            $request->update($changes);
+
+            return $request->fresh();
+        }
         $this->askOwner($purpose, [
             'id' => $request->id,
             'direction' => $direction,
@@ -205,19 +235,62 @@ class PaymentRequestService
      */
     public function cancel(PaymentRequest $request, ?string $adminId = null): PaymentRequest
     {
-        if ($request->hasMovements()) {
-            throw new \DomainException('A request that holds money cannot be cancelled');
-        }
-        if ($request->isCancelled()) {
-            return $request;
-        }
-        $request->update([
-            'status' => PaymentRequest::STATUS_CANCELLED,
-            'cancelled_at' => now(),
-            'cancelled_by' => $adminId,
-        ]);
+        return DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($request, $adminId): PaymentRequest {
+            // Under the lock recordMovement() takes: money may be arriving right now.
+            $locked = PaymentRequest::lockForUpdate()->findOrFail($request->id);
+            if ($locked->hasMovements()) {
+                throw new \DomainException('A request that holds money cannot be cancelled');
+            }
+            if (!$locked->isCancelled()) {
+                $locked->update([
+                    'status' => PaymentRequest::STATUS_CANCELLED,
+                    'cancelled_at' => now(),
+                    'cancelled_by' => $adminId,
+                ]);
+            }
 
-        return $request->fresh();
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Cancel the open requests to collect money for a record that no longer needs it. One that
+     * already holds money is left as it is.
+     *
+     * @param string $subjectType
+     * @param string $subjectId
+     * @return int Requests cancelled.
+     *
+     * @aidlc-story US-payment-request-public-pay-link
+     */
+    public function closeFor(string $subjectType, string $subjectId): int
+    {
+        $closed = 0;
+        foreach ($this->openCollects($subjectType, $subjectId)->get() as $request) {
+            try {
+                $this->cancel($request);
+                $closed++;
+            } catch (\DomainException) {
+                // It holds money: it stays.
+            }
+        }
+
+        return $closed;
+    }
+
+    /**
+     * Requests to collect money for a record that a payer may still pay.
+     *
+     * @param string $subjectType
+     * @param string $subjectId
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function openCollects(string $subjectType, string $subjectId): \Illuminate\Database\Eloquent\Builder
+    {
+        return PaymentRequest::query()->openOnly()
+            ->where('direction', PaymentRequest::DIRECTION_IN)
+            ->where('subject_type', $subjectType)
+            ->where('subject_id', $subjectId);
     }
 
     /**
@@ -272,6 +345,8 @@ class PaymentRequestService
         if ($gatewayRef !== null) {
             $existing = PaymentMovement::where('gateway_ref', $gatewayRef)->first();
             if ($existing !== null) {
+                $this->reportForeignReference($request, $existing, (string) ($data['gateway'] ?? ManualGateway::KEY));
+
                 return $existing; // replay — the money was already recorded
             }
         }
@@ -383,6 +458,27 @@ class PaymentRequestService
 
             return $movement;
         });
+    }
+
+    /**
+     * A reference already recorded for the same request and gateway is a repeated notification.
+     * For another one it is money we cannot place: say so instead of dropping it.
+     *
+     * @param PaymentRequest  $request
+     * @param PaymentMovement $existing
+     * @param string          $gateway
+     * @return void
+     *
+     * @aidlc-story US-payment-request-movement-ledger
+     */
+    private function reportForeignReference(PaymentRequest $request, PaymentMovement $existing, string $gateway): void
+    {
+        if ((int) $existing->request_id === (int) $request->id && $existing->gateway === $gateway) {
+            return;
+        }
+        gp247_report('[payment-request] request #' . $request->id . ': ' . $gateway . ' reported reference ' . $existing->gateway_ref
+            . ', already recorded by ' . $existing->gateway . ' on request #' . $existing->request_id . ' — nothing was recorded, check it by hand');
+        MoneyNotice::once('PaymentRequest', (string) $request->id, 'admin.notice.payment_reference_conflict');
     }
 
     /**
@@ -531,6 +627,58 @@ class PaymentRequestService
             || !$this->gateways->supports((string) $original->gateway, PaymentGateway::CAP_REFUND)) {
             throw new \DomainException("Gateway [{$original->gateway}] cannot refund this collection");
         }
+        return $this->oneRefundAtATime((string) $original->gateway, (string) $original->gateway_ref,
+            fn (): PaymentMovement => $this->sendRefund($request, $original, $amount, $adminId, $note));
+    }
+
+    /**
+     * Cache key held while a payment is being refunded.
+     *
+     * @param string $gateway
+     * @param string $gatewayRef Reference of the payment given back.
+     * @return string
+     */
+    public static function refundLockKey(string $gateway, string $gatewayRef): string
+    {
+        return 'gp247:payment-refund:' . sha1($gateway . '|' . $gatewayRef);
+    }
+
+    /**
+     * Run one refund of a payment while no other one of the same payment is running: two
+     * people refunding at once would each see the whole amount as still refundable.
+     *
+     * WHY a cache lock and not a row lock: the gateway can take tens of seconds to answer.
+     *
+     * @param string                      $gateway
+     * @param string                      $gatewayRef
+     * @param callable(): PaymentMovement $refund
+     * @return PaymentMovement
+     * @throws \DomainException When another refund of this payment is running.
+     */
+    private function oneRefundAtATime(string $gateway, string $gatewayRef, callable $refund): PaymentMovement
+    {
+        $lock = Cache::lock(self::refundLockKey($gateway, $gatewayRef), 120);
+        if (!$lock->get()) {
+            throw new \DomainException(gp247_language_quickly('admin.payment_request.refund_running', 'Another refund of this payment is being processed. Wait a moment, then check the amount left.'));
+        }
+        try {
+            return $refund();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * @param PaymentRequest  $request
+     * @param PaymentMovement $original
+     * @param float|string    $amount
+     * @param string|null     $adminId
+     * @param string|null     $note
+     * @return PaymentMovement
+     * @throws \DomainException When the amount cannot be refunded.
+     */
+    private function sendRefund(PaymentRequest $request, PaymentMovement $original, $amount, ?string $adminId, ?string $note): PaymentMovement
+    {
         $amount = PaymentCurrency::round($amount, $request->currency);
         $refundable = $this->refundableAmount($original);
         if ($amount <= 0 || ($amount > $refundable && !PaymentCurrency::same($amount, $refundable, $request->currency))) {
@@ -608,6 +756,21 @@ class PaymentRequestService
      * @aidlc-story US-payment-request-refund-source
      */
     public function refundFromSource(PaymentRequest $request, string $gateway, string $gatewayRef, $amount, ?string $adminId = null): PaymentMovement
+    {
+        return $this->oneRefundAtATime($gateway, $gatewayRef,
+            fn (): PaymentMovement => $this->sendRefundFromSource($request->fresh() ?? $request, $gateway, $gatewayRef, $amount, $adminId));
+    }
+
+    /**
+     * @param PaymentRequest $request
+     * @param string         $gateway
+     * @param string         $gatewayRef
+     * @param float|string   $amount
+     * @param string|null    $adminId
+     * @return PaymentMovement
+     * @throws \DomainException When the source, the amount or the request does not allow it.
+     */
+    private function sendRefundFromSource(PaymentRequest $request, string $gateway, string $gatewayRef, $amount, ?string $adminId): PaymentMovement
     {
         $source = null;
         foreach ($this->refundSources($request) as $candidate) {
@@ -792,6 +955,11 @@ class PaymentRequestService
         }
         if (!$this->purposes->isSettleable($request->purpose)) {
             throw new \DomainException("Purpose [{$request->purpose}] is not available any more");
+        }
+        $owner = $this->purposes->resolver($request->purpose);
+        $reason = $owner instanceof AnswersPayable ? $owner->whyNotPayable($request) : null;
+        if ($reason !== null) {
+            throw new \DomainException('This request cannot be paid any more: ' . $reason);
         }
     }
 

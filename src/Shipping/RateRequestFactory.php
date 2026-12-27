@@ -39,7 +39,7 @@ final class RateRequestFactory
             if ($product === null) {
                 continue;
             }
-            $qty = max(1, (int) $cartItem->qty);
+            $qty = (float) $cartItem->qty > 0 ? (float) $cartItem->qty : 1;
             $unit = (float) $product->getFinalPrice()
                 + (function_exists('gp247_cart_options_price') ? (float) gp247_cart_options_price($cartItem->options) : 0.0);
             // One shipping profile for quote and booking (ADR shop-shipping_product-shipping-profile).

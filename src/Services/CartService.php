@@ -77,6 +77,13 @@ class CartService
 
         $content = $this->getContent();
 
+        // The same product with the same options is one line, even when an option's surcharge
+        // (part of the row id) changed since the first one was added.
+        $same = $content->search(static fn (CartItem $line): bool => CartOptions::identity($line) === CartOptions::identity($cartItem));
+        if ($same !== false) {
+            $cartItem->rowId = $same;
+        }
+
         if ($content->has($cartItem->rowId)) {
             $cartItem->qty = min(CartItem::MAX_QUANTITY, $cartItem->qty + $content->get($cartItem->rowId)->qty);
         }
@@ -209,7 +216,15 @@ class CartService
             }
         }
 
-        return $this->getContent();
+        $content = $this->getContent();
+        if (CartOptions::refresh($content)) {
+            $this->store->put($this->instance, $content);
+            if (customer()->user()) {
+                $this->_updateDatabase(customer()->user()->id);
+            }
+        }
+
+        return $content;
     }
 
     /**

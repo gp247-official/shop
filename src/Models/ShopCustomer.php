@@ -91,6 +91,7 @@ class ShopCustomer extends Authenticatable
 
         //Uuid
         static::creating(function ($model) {
+            \GP247\Shop\Models\Concerns\CountryDefault::none($model);
             if (empty($model->{$model->getKeyName()})) {
                 $model->{$model->getKeyName()} = gp247_generate_id('CUS');
             }

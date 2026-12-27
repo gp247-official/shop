@@ -19,6 +19,9 @@ use Illuminate\Support\Facades\Validator;
 
 class ShopCartController extends RootFrontController
 {
+    /** Order whose purchase event waits for its money to arrive. */
+    private const SESSION_PURCHASE_WAITING = 'orderPurchaseWaiting';
+
     const ORDER_STATUS_NEW = CheckoutService::ORDER_STATUS_NEW;
     const PAYMENT_UNPAID   = CheckoutService::PAYMENT_UNPAID;
     const SHIPPING_NOTSEND = CheckoutService::SHIPPING_NOTSEND;
@@ -338,7 +341,7 @@ class ShopCartController extends RootFrontController
         }
 
         //Set session shippingMethod
-        if (gp247_config('use_shipping')) {
+        if (\GP247\Shop\Shipping\ShippingCheckout::required()) {
             $this->checkoutState()->setShippingMethod(request('shippingMethod'));
         }
 
@@ -420,7 +423,7 @@ class ShopCartController extends RootFrontController
 
         //Shipping method
         $shippingMethodData  =  null;
-        if (gp247_config('use_shipping')) {
+        if (\GP247\Shop\Shipping\ShippingCheckout::required()) {
             if (!$this->checkoutState()->shippingMethod()) {
                 return redirect(gp247_route_front('cart'))->with(['error' => gp247_language_render('cart.item_notfound', ['item' => 'shippingMethod'])]);
             }
@@ -952,8 +955,17 @@ class ShopCartController extends RootFrontController
         // WHY only right after completeOrder(): its flash marker is gone on a reload, and a
         // replayed confirm (Back from a gateway) reaches this page without completing the
         // order (purchase once per order — ADR tracking-consent_commerce-event-contract §5).
-        if ((string) session('orderCompleted') === (string) ($orderInfo['id'] ?? '')) {
-            \GP247\Shop\Events\CommerceEventOccurred::emit('purchase', static fn () => \GP247\Shop\Tracking\CommercePayload::forOrder($orderInfo));
+        $justCompleted = (string) session('orderCompleted') === (string) ($orderInfo['id'] ?? '');
+        if ($justCompleted || (string) session(self::SESSION_PURCHASE_WAITING) === (string) $orderInfo['id']) {
+            // WHY wait: a gateway may send the shopper back before (or without) taking the money,
+            // and an order nobody paid is no revenue. The mark lets a later visit report it.
+            $order = ShopOrder::find($orderInfo['id']);
+            if ($order !== null && $order->paysOnline() && !$order->isPaidInFull()) {
+                session([self::SESSION_PURCHASE_WAITING => (string) $order->id]);
+            } else {
+                session()->forget(self::SESSION_PURCHASE_WAITING);
+                \GP247\Shop\Events\CommerceEventOccurred::emit('purchase', static fn () => \GP247\Shop\Tracking\CommercePayload::forOrder($orderInfo));
+            }
         }
         $subPath = 'screen.shop_order_success';
         $view = gp247_shop_process_view($this->GP247TemplatePath,$subPath);

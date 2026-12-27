@@ -2,12 +2,19 @@
 #GP247/Shop/Models/ShopOrder.php
 namespace GP247\Shop\Models;
 
+use GP247\Shop\Models\Concerns\CountryDefault;
 use GP247\Shop\Models\ShopOrderDetail;
 use GP247\Shop\Models\ShopOrderHistory;
 use GP247\Shop\Models\ShopOrderStatus;
 use GP247\Shop\Models\ShopOrderTotal;
 use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Shipping\ShipmentStatus;
+use GP247\Shop\Payment\Contracts\PaymentGateway;
+use GP247\Shop\Payment\GatewayRegistry;
+use GP247\Shop\Payment\Gateways\ManualGateway;
+use GP247\Shop\Payment\OrderPurpose;
+use GP247\Shop\Payment\PaymentRequestService;
+use GP247\Shop\Payment\Support\MoneyNotice;
 use GP247\Shop\Shipping\Models\ShopShipment;
 use DB;
 use Illuminate\Database\Eloquent\Model;
@@ -475,7 +482,11 @@ class ShopOrder extends Model
      * inventory for goods sitting at a customer's address. The shipping status can be set
      * back by hand, so a shipment that was not cancelled counts as well.
      *
-     * @return string|null Reason slug (`has_money` | `has_shipped` | `has_shipment`), or null if deletable.
+     * Money may also be on its way: a payment link still open, or a shopper who is on the
+     * gateway's page right now. Deleting then leaves a payment without an order.
+     *
+     * @return string|null Reason slug (`has_money` | `has_shipped` | `has_shipment` |
+     *                     `has_payment_request` | `payment_pending`), or null if deletable.
      *
      * @aidlc-unit shop-admin
      * @aidlc-story US-SADM-order-delete-money-guard
@@ -496,7 +507,100 @@ class ShopOrder extends Model
             return 'has_shipment';
         }
 
+        if (PaymentRequestService::ready()
+            && app(PaymentRequestService::class)->openCollects(OrderPurpose::SUBJECT_TYPE, (string) $this->id)->exists()) {
+            return 'has_payment_request';
+        }
+
+        if ($this->paysOnline() && $this->created_at !== null && now()->subHours(self::GATEWAY_GRACE_HOURS)->lt($this->created_at)) {
+            return 'payment_pending';
+        }
+
         return null;
+    }
+
+    /** How long a payment started on a gateway's page may still come in. */
+    private const GATEWAY_GRACE_HOURS = 24;
+
+    /**
+     * Whether the order's payment method is a gateway that collects online, so its money
+     * arrives by itself — unlike cash or a bank transfer, which a person records.
+     *
+     * @return bool
+     *
+     * @aidlc-story US-SADM-order-delete-money-guard
+     * @aidlc-story US-LW-commerce-tracking-events
+     */
+    public function paysOnline(): bool
+    {
+        $method = (string) $this->payment_method;
+
+        return $method !== '' && $method !== ManualGateway::KEY
+            && app(GatewayRegistry::class)->supports($method, PaymentGateway::CAP_COLLECT);
+    }
+
+    /**
+     * Whether the money received covers the order, to the smallest unit of its currency.
+     *
+     * @return bool
+     *
+     * @aidlc-story US-LW-commerce-tracking-events
+     */
+    public function isPaidInFull(): bool
+    {
+        return (float) $this->received > 0 && (float) $this->balance <= ShopPaymentStatus::tolerance((string) $this->currency);
+    }
+
+    /**
+     * Cancel the payment links of this order that hold no money: it takes no more.
+     *
+     * WHY after commit: money arriving through a link holds the link first and waits for the
+     * order; closing links while holding the order would wait the other way round. And a link
+     * left open costs nothing — it refuses the payer by itself — so a failure is only logged.
+     *
+     * @return void
+     *
+     * @aidlc-story US-payment-request-public-pay-link
+     */
+    private function closePaymentLinks(): void
+    {
+        $orderId = (string) $this->id;
+        DB::connection(GP247_DB_CONNECTION)->afterCommit(static function () use ($orderId): void {
+            try {
+                if (PaymentRequestService::ready()) {
+                    app(PaymentRequestService::class)->closeFor(OrderPurpose::SUBJECT_TYPE, $orderId);
+                }
+            } catch (\Throwable $e) {
+                gp247_report('[payment-request] order ' . $orderId . ': its payment links could not be closed: ' . $e->getMessage());
+            }
+        });
+    }
+
+    /**
+     * After money came in: close the links of an order paid in full, and tell the
+     * administrators when a gateway took money the order did not need.
+     *
+     * @param ShopOrderTransaction $movement
+     * @return void
+     *
+     * @aidlc-story US-payment-request-public-pay-link
+     * @aidlc-story US-payment-request-confirmed-money
+     */
+    private function followPayment(ShopOrderTransaction $movement): void
+    {
+        $tolerance = ShopPaymentStatus::tolerance((string) $this->currency);
+        if ((float) $this->balance <= $tolerance) {
+            $this->closePaymentLinks();
+        }
+        // No method or no reference = typed by a person, who knows.
+        if (empty($movement->method) || empty($movement->gateway_transaction_id)) {
+            return;
+        }
+        if ((int) $this->status === ShopOrderStatus::CANCELED) {
+            MoneyNotice::once('Order', (string) $this->id, 'admin.notice.payment_on_cancelled_order');
+        } elseif ((float) $this->balance < -$tolerance) {
+            MoneyNotice::once('Order', (string) $this->id, 'admin.notice.payment_over_order');
+        }
     }
 
     /**
@@ -592,6 +696,7 @@ class ShopOrder extends Model
 
         //Uuid
         static::creating(function ($model) {
+            CountryDefault::none($model);
             if (empty($model->{$model->getKeyName()})) {
                 $model->{$model->getKeyName()} = 'OD-'.gp247_token(8);
             }
@@ -669,6 +774,9 @@ class ShopOrder extends Model
         });
         if ($refused !== null || $old === $newStatus) {
             return $refused;
+        }
+        if ($newStatus === ShopOrderStatus::CANCELED) {
+            $this->closePaymentLinks();
         }
 
         gp247_event_order_update_status($this);
@@ -1330,6 +1438,9 @@ class ShopOrder extends Model
             ]);
 
             $this->recalcReceived();
+            if ($type === ShopOrderTransaction::TYPE_PAYMENT) {
+                $this->followPayment($movement);
+            }
 
             return $movement;
         });
@@ -1371,7 +1482,7 @@ class ShopOrder extends Model
 
         $this->received = $received;
         $this->balance = $balance;
-        $this->payment_status = ShopPaymentStatus::deriveFrom($received, $balance);
+        $this->payment_status = ShopPaymentStatus::deriveFrom($received, $balance, (string) $this->currency);
         $this->save();
     }
 

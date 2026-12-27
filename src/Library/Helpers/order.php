@@ -8,6 +8,9 @@ if (!function_exists('gp247_order_process_after_success') && !in_array('gp247_or
     {
         if ((gp247_config('order_success_to_admin') || gp247_config('order_success_to_customer')) && gp247_config('email_action_mode')) {
             $data = \GP247\Shop\Models\ShopOrder::with('details')->find($orderID)->toArray();
+            // WHY not gp247_currency_render(): it converts from the base currency, and an order is
+            // already stored in its own.
+            $money = fn ($amount) => gp247_currency_render_symbol((float) $amount, (string) $data['currency'], false, false);
             $orderDetail = [];
                 foreach ($data['details'] as $key => $detail) {
                     $product = (new \GP247\Shop\Models\ShopProduct)->getDetail($detail['product_id']);
@@ -21,9 +24,10 @@ if (!function_exists('gp247_order_process_after_success') && !in_array('gp247_or
                         'sku' => $detail['sku'],
                         'name' => $nameProduct,
                         'linkDownload' => $linkDownload,
-                        'price' => gp247_currency_render($detail['price'], '', '', '', false),
-                        'qty' => number_format($detail['qty']),
-                        'total' => gp247_currency_render($detail['total_price'], '', '', '', false),
+                        'price' => $money($detail['price']),
+                        // The number itself: each mail view formats it, and "1,000" is not one.
+                        'qty' => (float) $detail['qty'],
+                        'total' => $money($detail['total_price']),
                     ];
                 }
               
@@ -41,11 +45,13 @@ if (!function_exists('gp247_order_process_after_success') && !in_array('gp247_or
                     'comment' => $data['comment'],
                     'currency' => $data['currency'],
                     'orderDetail' => $orderDetail,
-                    'subtotal' => gp247_currency_render($data['subtotal'], '', '', '', false),
-                    'shipping' => gp247_currency_render($data['shipping'], '', '', '', false),
-                    'discount' => gp247_currency_render($data['discount'], '', '', '', false),
-                    'otherFee' => gp247_currency_render($data['other_fee'], '', '', '', false),
-                    'total' => gp247_currency_render($data['total'], '', '', '', false),
+                    'subtotal' => $money($data['subtotal']),
+                    'tax' => $money($data['tax']),
+                    'shipping' => $money($data['shipping']),
+                    'discount' => $money($data['discount']),
+                    'otherFee' => $money($data['other_fee']),
+                    'hasOtherFee' => (float) $data['other_fee'] != 0.0,
+                    'total' => $money($data['total']),
                 ];
 
                 // Send mail order success to admin
@@ -91,7 +97,7 @@ if (!function_exists('gp247_order_mapping_validate') && !in_array('gp247_order_m
             'comment'        => 'nullable|string|max:300',
         ];
         //check shipping
-        if (gp247_config('use_shipping')) {
+        if (\GP247\Shop\Shipping\ShippingCheckout::required()) {
             $validate['shippingMethod'] = 'required';
         }
         //check payment

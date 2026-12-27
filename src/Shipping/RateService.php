@@ -27,6 +27,16 @@ use GP247\Shop\Shipping\Data\ShippingRate;
  */
 class RateService
 {
+    /** Largest amount the decimal(15,2) order columns hold. */
+    public const MAX_AMOUNT = 9999999999999.99;
+
+    /** Column length of shop_order.shipping_service. */
+    private const MAX_SERVICE_CODE = 100;
+
+    private const MAX_TITLE = 255;
+
+    private const MAX_RATES = 50;
+
     public const SESSION_QUOTES = 'shippingQuotes';
     public const SESSION_DOWN = 'shippingProviderDown';
     public const CACHE_TTL_SECONDS = 600;
@@ -79,12 +89,20 @@ class RateService
             if ($result->errors !== []) {
                 $errors[$key] = $result->errors;
             }
-            $own = array_values(array_filter($result->rates, static fn ($r): bool => $r instanceof ShippingRate));
+            $own = $this->usableRates($key, $result->rates);
+            if (count($own) < count($result->rates)) {
+                $errors[$key][] = ['code' => 'rate_refused', 'message' => ''];
+            }
             $multi = count($own) > 1;
             foreach ($own as $rate) {
                 // WHY force the registry key: a provider must not answer for another plugin.
                 $rate = $rate->pluginKey === $key ? $rate : new ShippingRate($key, $rate->serviceCode, $rate->title, $rate->amount, $rate->etaMinDays, $rate->etaMaxDays, $rate->expiresAt, $rate->meta, $rate->displayNative);
                 $snapshot = $this->convert($rate, $multi, $request, $hash);
+                if ($snapshot !== null && max($snapshot->displayAmount, $snapshot->baseAmount) > self::MAX_AMOUNT) {
+                    $this->report('[GP247 shipping] provider "' . $key . '" quoted an amount no order can hold — rate dropped.');
+                    $errors[$key][] = ['code' => 'rate_refused', 'message' => ''];
+                    continue;
+                }
                 if ($snapshot === null) {
                     $errors[$key][] = ['code' => 'currency_unknown', 'message' => ''];
                     continue;
@@ -98,6 +116,44 @@ class RateService
         $this->store($hash, $answer);
 
         return $answer;
+    }
+
+    /**
+     * The rates of a provider the shop can bill. A price that is negative or not a number must
+     * not turn into free delivery, and a service code longer than the order's column would fail
+     * after the order is placed.
+     *
+     * @param string $key   Provider key.
+     * @param array  $rates What the provider returned.
+     * @return array<int, ShippingRate>
+     *
+     * @aidlc-story US-shop-shipping-checkout-rates
+     */
+    private function usableRates(string $key, array $rates): array
+    {
+        $usable = [];
+        foreach ($rates as $rate) {
+            $problem = match (true) {
+                !$rate instanceof ShippingRate => 'something that is not a rate',
+                !$rate->amount->valid => 'an amount that is not a price',
+                mb_strlen($rate->serviceCode) > self::MAX_SERVICE_CODE => 'a service code that is too long',
+                count($usable) >= self::MAX_RATES => 'more than ' . self::MAX_RATES . ' rates',
+                default => null,
+            };
+            if ($problem !== null) {
+                $this->report('[GP247 shipping] provider "' . $key . '" returned ' . $problem . ' — dropped.');
+                if (count($usable) >= self::MAX_RATES) {
+                    break;
+                }
+                continue;
+            }
+            $usable[] = mb_strlen($rate->title) <= self::MAX_TITLE ? $rate : new ShippingRate(
+                $rate->pluginKey, $rate->serviceCode, mb_substr($rate->title, 0, self::MAX_TITLE), $rate->amount,
+                $rate->etaMinDays, $rate->etaMaxDays, $rate->expiresAt, $rate->meta, $rate->displayNative
+            );
+        }
+
+        return $usable;
     }
 
     /**

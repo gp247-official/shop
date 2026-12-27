@@ -27,24 +27,25 @@ final class ShippingItemFactory
 
     /**
      * @param ShopProduct          $product   Product.
-     * @param int                  $qty       Quantity.
+     * @param int|float            $qty       Quantity; a fractional one (2.5 kg) is one parcel weighing and worth that much.
      * @param mixed                $options   Chosen options ({group_id: "name__add_price"}, array or JSON).
      * @param Money                $unitValue Value of one unit.
      * @param string               $storeId   Store (default weight).
      * @param string               $name      Line name (cart/order); empty = product name.
      * @return ShippingItem|null Null when the product is not shipped (digital goods).
      */
-    public static function fromProduct(ShopProduct $product, int $qty, mixed $options, Money $unitValue, string $storeId, string $name = ''): ?ShippingItem
+    public static function fromProduct(ShopProduct $product, int|float $qty, mixed $options, Money $unitValue, string $storeId, string $name = ''): ?ShippingItem
     {
-        if (in_array(strtolower((string) $product->product_type), self::NOT_SHIPPED, true)) {
+        if (!self::isShipped($product->product_type)) {
             return null;
         }
+        [$pieces, $label, $grams, $value] = self::parcels($qty, $name !== '' ? $name : (string) ($product->getName() ?: $product->sku), self::unitWeight($product, $storeId), $unitValue);
 
         $item = new ShippingItem(
-            name: $name !== '' ? $name : (string) ($product->getName() ?: $product->sku),
-            qty: max(1, $qty),
-            weightGrams: self::unitWeight($product, $storeId),
-            unitValue: $unitValue,
+            name: $label,
+            qty: $pieces,
+            weightGrams: $grams,
+            unitValue: $value,
             sku: (string) $product->sku,
             lengthCm: LengthConverter::toCm($product->length, $product->length_class),
             widthCm: LengthConverter::toCm($product->width, $product->length_class),
@@ -61,6 +62,37 @@ final class ShippingItemFactory
         );
 
         return self::resolve($item, $product);
+    }
+
+    /**
+     * @param mixed $productType shop_product.product_type.
+     * @return bool False for goods that are downloaded.
+     *
+     * @aidlc-story US-LW-checkout-nothing-to-ship
+     */
+    public static function isShipped(mixed $productType): bool
+    {
+        return !in_array(strtolower((string) $productType), self::NOT_SHIPPED, true);
+    }
+
+    /**
+     * Describe a quantity to a carrier, which counts whole pieces.
+     *
+     * @param int|float $qty
+     * @param string    $name
+     * @param int       $unitGrams
+     * @param Money     $unitValue
+     * @return array{0: int, 1: string, 2: int, 3: Money} Pieces, name, grams and value of one piece.
+     *
+     * @aidlc-story US-shop-shipping-checkout-rates
+     */
+    public static function parcels(int|float $qty, string $name, int $unitGrams, Money $unitValue): array
+    {
+        if ($qty <= 0 || (float) $qty === floor((float) $qty)) {
+            return [max(1, (int) $qty), $name, $unitGrams, $unitValue];
+        }
+
+        return [1, $name . ' × ' . (float) $qty, max(1, (int) round($unitGrams * $qty)), new Money((string) round($unitValue->value() * $qty, 2), $unitValue->currency)];
     }
 
     /**

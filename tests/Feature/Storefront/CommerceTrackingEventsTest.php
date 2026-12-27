@@ -241,4 +241,33 @@ class CommerceTrackingEventsTest extends TestCase
 
         $this->assertSame([], $this->reported('view_item'));
     }
+
+    /** Money still on its way is no revenue: reported when the shopper comes back after it arrived, once. */
+    public function test_an_order_waiting_for_its_gateway_reports_purchase_only_once_paid(): void
+    {
+        Event::fake([CommerceEventOccurred::class]);
+        config(['gp247-config.payment.gateways' => ['ZZGate' => ['label' => 'ZZ', 'capabilities' => ['collect'], 'driver' => $this->gatewayDriver()]] + (array) config('gp247-config.payment.gateways', [])]);
+        $order = ShopOrder::create([
+            'customer_id' => 0, 'currency' => 'USD', 'exchange_rate' => 1, 'email' => 'wait-' . uniqid() . '@example.com', 'first_name' => 'ZZ Wait',
+            'status' => 1, 'payment_status' => 1, 'shipping_status' => 1, 'subtotal' => 10, 'tax' => 0, 'shipping' => 0, 'other_fee' => 0,
+            'total' => 10, 'balance' => 10, 'received' => 0, 'payment_method' => 'ZZGate', 'store_id' => $this->storeId(),
+        ]);
+
+        $this->withSession(['orderID' => $order->id, 'orderCompleted' => (string) $order->id])->get(gp247_route_front('order.success'))->assertOk();
+        $this->assertSame([], $this->reported('purchase'), 'nothing received yet');
+
+        session()->forget('orderCompleted');
+        ShopOrder::find($order->id)->recordPayment(10, 'ZZGate', 'zz-wait-' . $order->id);
+        $this->get(gp247_route_front('order.success'))->assertOk();
+        $this->get(gp247_route_front('order.success'))->assertOk();
+        $this->assertCount(1, $this->reported('purchase'));
+    }
+
+    private function gatewayDriver(): string
+    {
+        // Same file as the trait: loading the trait declares the fake gateway.
+        trait_exists(\GP247\Shop\Tests\Feature\AdminShell\Support\PaymentRequestFixtures::class);
+
+        return \GP247\Shop\Tests\Feature\AdminShell\Support\FakeCollectGateway::class;
+    }
 }
