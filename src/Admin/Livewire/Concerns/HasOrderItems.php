@@ -4,6 +4,7 @@ namespace GP247\Shop\Admin\Livewire\Concerns;
 
 use GP247\Shop\Admin\Models\AdminOrder;
 use GP247\Shop\Models\ShopAttributeGroup;
+use GP247\Shop\Models\ShopOrder;
 use GP247\Shop\Models\ShopOrderDetail;
 use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Models\ShopProductAttribute;
@@ -59,13 +60,73 @@ trait HasOrderItems
     /**
      * Empty line-item form state. `attributes` maps attribute_group_id => chosen
      * option name (server rebuilds add_price on save, ADR
-     * shop-admin_order-item-attribute-select).
+     * shop-admin_order-item-attribute-select). `tax_auto` is the tax the screen worked out
+     * itself: while `tax` still equals it, nobody has typed a tax and the line keeps its percent.
      *
      * @return array<string, mixed>
      */
     private function itemDefaults(): array
     {
-        return ['product_id' => '', 'name' => '', 'sku' => '', 'qty' => 1, 'price' => 0, 'tax' => 0, 'attributes' => []];
+        return ['product_id' => '', 'name' => '', 'sku' => '', 'qty' => 1, 'price' => 0, 'tax' => 0, 'tax_auto' => null, 'attributes' => []];
+    }
+
+    /**
+     * Let the tax on the form follow a new quantity or price, until someone types a tax.
+     *
+     * @param mixed  $value
+     * @param string $key
+     * @return void
+     *
+     * @aidlc-story US-SADM-order-discount-pre-tax
+     */
+    public function updatedItemForm($value, $key): void
+    {
+        if (in_array($key, ['qty', 'price'], true)) {
+            $this->followTax();
+        }
+    }
+
+    private function followTax(): void
+    {
+        $rate = $this->taxIsAutomatic() ? $this->knownTaxRate() : null;
+        if ($rate === null) {
+            return;
+        }
+        $qty = is_numeric($this->itemForm['qty'] ?? null) ? (float) $this->itemForm['qty'] : 0.0;
+        $price = is_numeric($this->itemForm['price'] ?? null) ? (float) $this->itemForm['price'] : 0.0;
+        $discount = $this->editingItemId !== null ? (float) $this->editedLine()?->discount : 0.0;
+        $this->itemForm['tax'] = $this->itemForm['tax_auto'] = round(max(0, $qty * $price - $discount) * $rate / 100, 2);
+    }
+
+    private function taxIsAutomatic(): bool
+    {
+        $tax = $this->itemForm['tax'] ?? null;
+        $auto = $this->itemForm['tax_auto'] ?? null;
+
+        return is_numeric($auto) && is_numeric($tax) && abs((float) $tax - (float) $auto) < 0.005;
+    }
+
+    /**
+     * Tax percent known without anyone typing it: the one frozen on the edited line, or the
+     * product's for a new line.
+     *
+     * @return float|null
+     */
+    private function knownTaxRate(): ?float
+    {
+        if ($this->editingItemId !== null) {
+            $line = $this->editedLine();
+
+            return $line !== null ? ShopOrder::lineTaxRate($line) : null;
+        }
+        $product = ShopProduct::find((string) ($this->itemForm['product_id'] ?? ''));
+
+        return $product !== null ? (float) $product->getTaxValue() : null;
+    }
+
+    private function editedLine(): ?ShopOrderDetail
+    {
+        return ShopOrderDetail::where('id', $this->editingItemId)->where('order_id', $this->editingId)->first();
     }
 
     /**
@@ -171,6 +232,7 @@ trait HasOrderItems
 
         $this->itemForm['attributes'] = $attributes;
         $this->itemForm['price'] = (float) ($this->itemForm['price'] ?? 0) + ($newAddPrice - $oldAddPrice);
+        $this->followTax();
     }
 
     /**
@@ -339,6 +401,8 @@ trait HasOrderItems
         $this->loadItemAttrGroups($product->id);
         $this->itemForm['attributes'] = $this->defaultAttrSelection();
         $this->itemForm['price'] = (float) $product->price + $this->selectedAttrAddPrice($this->itemForm['attributes']);
+        $this->itemForm['tax'] = $this->itemForm['tax_auto'] = 0;
+        $this->followTax();
     }
 
     /**
@@ -374,6 +438,7 @@ trait HasOrderItems
             'qty' => (float) $detail->qty,
             'price' => (float) $detail->price,
             'tax' => (float) $detail->tax,
+            'tax_auto' => (float) $detail->tax,
             'attributes' => $attributes,
         ];
         $this->showItemForm = true;
@@ -425,6 +490,7 @@ trait HasOrderItems
         $qty = (float) $clean['qty'];
         $price = (float) ($clean['price'] ?? 0);
         $tax = (float) ($clean['tax'] ?? 0);
+        $taxRate = $this->taxIsAutomatic() ? $this->knownTaxRate() : null;
 
         // WHY: rebuild the attribute selection server-side (add_price from the DB,
         // never client input) and require a complete selection when the product
@@ -443,15 +509,21 @@ trait HasOrderItems
         // (over-stock hard block or invalid product) — abort the post-steps so we
         // neither recalc totals nor flash a misleading success. The helper already
         // showed the error toast.
-        $persisted = $this->editingItemId !== null
-            ? $this->updateExistingItem($clean, $qty, $price, $tax, $attribute)
-            : $this->addNewItem($clean, $qty, $price, $tax, $attribute);
+        $persisted = $this->writeOrder(function () use ($clean, $qty, $price, $tax, $taxRate, $attribute): bool {
+            $written = $this->editingItemId !== null
+                ? $this->updateExistingItem($qty, $price, $tax, $taxRate, $attribute)
+                : $this->addNewItem($clean, $qty, $price, $tax, $taxRate, $attribute);
+            if ($written) {
+                AdminOrder::updateSubTotal($this->editingId);
+            }
+
+            return $written;
+        });
 
         if (! $persisted) {
             return;
         }
 
-        AdminOrder::updateSubTotal($this->editingId);
         $this->resetItemForm();
         $this->refreshOrder();
         $this->notify('success', gp247_language_render('action.update_success'));
@@ -483,24 +555,23 @@ trait HasOrderItems
             return 0.0;
         }
 
-        return round($tax / $base * 100, 2);
+        return round($tax / $base * 100, 4);
     }
 
     /**
      * Update an existing line item (reusing legacy stock/total recalculation).
      *
-     * @param array<string, mixed> $clean Sanitised item form.
      * @param float $qty
      * @param float $price
-     * @param float $tax
+     * @param float $tax Amount typed by the admin; ignored when $taxRate is known.
+     * @param float|null $taxRate Percent to keep, null when the admin typed an amount.
      * @param string $attribute Canonical attribute JSON to persist (or '[]').
      * @return bool True when persisted; false when rejected (detail missing or
      *              over-stock hard block) — caller aborts the post-steps.
      */
-    private function updateExistingItem(array $clean, float $qty, float $price, float $tax, string $attribute): bool
+    private function updateExistingItem(float $qty, float $price, float $tax, ?float $taxRate, string $attribute): bool
     {
-        $detail = ShopOrderDetail::where('id', $this->editingItemId)
-            ->where('order_id', $this->editingId)->first();
+        $detail = $this->editedLine();
         if ($detail === null) {
             return false;
         }
@@ -511,12 +582,17 @@ trait HasOrderItems
         // $detail still holds them because updateDetail() writes the DB, not this instance.
         $oldPrice = (float) $detail->price;
         $oldTax = (float) $detail->tax;
+        if ($taxRate !== null) {
+            $tax = round(max(0, $qty * $price - (float) $detail->discount) * $taxRate / 100, 2);
+        }
 
         // WHY: unified hard block (ADR shop-admin_order-stock-parity, revised
         // 2026-08-16) — when increasing qty beyond stock, reject BEFORE writing /
         // decrementing stock so nothing partial is applied. Enable
         // product_buy_out_of_stock to sell beyond stock.
-        $product = ShopProduct::find($detail->product_id);
+        // An order whose goods are not in this shop's stock (imported from another system)
+        // moves none, whatever is done to its lines.
+        $product = $this->orderMovesStock() ? ShopProduct::find($detail->product_id) : null;
         if ($delta > 0) {
             if ($product !== null && !$product->hasStockForOrder($delta)) {
                 $this->notify('error', gp247_language_render('cart.item_over_qty', ['sku' => $detail->sku, 'qty' => $qty]));
@@ -545,7 +621,7 @@ trait HasOrderItems
             'tax' => $tax,
             // Store the rate the typed amount implies, so the figure follows its base
             // when the discount is (re)allocated a moment later in updateSubTotal().
-            'tax_rate' => $this->rateFromTypedTax($tax, $qty * $price, (float) $detail->discount),
+            'tax_rate' => $taxRate ?? $this->rateFromTypedTax($tax, $qty * $price, (float) $detail->discount),
             'total_price' => $qty * $price,
             'attribute' => $attribute,
         ]);
@@ -578,12 +654,13 @@ trait HasOrderItems
      * @param array<string, mixed> $clean Sanitised item form.
      * @param float $qty
      * @param float $price
-     * @param float $tax
+     * @param float $tax Amount typed by the admin; ignored when $taxRate is known.
+     * @param float|null $taxRate The product's percent, null when the admin typed an amount.
      * @param string $attribute Canonical attribute JSON to persist (or '[]').
      * @return bool True when persisted; false when rejected (invalid product or
      *              over-stock hard block) — caller aborts the post-steps.
      */
-    private function addNewItem(array $clean, float $qty, float $price, float $tax, string $attribute): bool
+    private function addNewItem(array $clean, float $qty, float $price, float $tax, ?float $taxRate, string $attribute): bool
     {
         $order = $this->currentOrder();
         if ($order === null) {
@@ -612,7 +689,8 @@ trait HasOrderItems
         // 2026-08-16) — reject over-stock BEFORE writing the line; admin now blocks
         // exactly like the storefront. Enable product_buy_out_of_stock to sell
         // beyond stock.
-        if (!$product->hasStockForOrder($qty)) {
+        $movesStock = $this->orderMovesStock();
+        if ($movesStock && !$product->hasStockForOrder($qty)) {
             $this->notify('error', gp247_language_render('cart.item_over_qty', ['sku' => $product->sku, 'qty' => $qty]));
 
             return false;
@@ -632,22 +710,36 @@ trait HasOrderItems
             'qty' => $qty,
             'price' => $price,
             'total_price' => $qty * $price,
-            'tax' => $tax,
+            'tax' => $taxRate !== null ? round($qty * $price * $taxRate / 100, 2) : $tax,
             // A new line carries no discount share yet — the allocation runs right after,
             // in updateSubTotal(), and will re-tax this line on whatever it receives.
-            'tax_rate' => $this->rateFromTypedTax($tax, $qty * $price),
+            'tax_rate' => $taxRate ?? $this->rateFromTypedTax($tax, $qty * $price),
             'attribute' => $attribute,
             'currency' => $order->currency,
             'exchange_rate' => $order->exchange_rate,
+            'store_id' => $order->store_id,
             'created_at' => gp247_time_now(),
         ];
-        (new ShopOrderDetail)->addNewDetail([$row]);
+        (new ShopOrderDetail)->addNewDetail([$row], $movesStock);
 
         // WHY: history is rendered as raw HTML; escape the product-derived name so
         // a crafted name cannot inject markup into the admin timeline.
         $this->logHistory(gp247_language_render('product.add_product') . ': ' . e($name), $order->status);
 
         return true;
+    }
+
+    /**
+     * Whether editing this order's lines moves goods. Its goods are already back in stock, or
+     * were never taken from it, when `stock_returned_at` is set.
+     *
+     * @return bool
+     *
+     * @aidlc-story US-SADM-order-stock-parity
+     */
+    private function orderMovesStock(): bool
+    {
+        return ShopOrder::whereKey($this->editingId)->value('stock_returned_at') === null;
     }
 
     /**
@@ -668,31 +760,33 @@ trait HasOrderItems
             return;
         }
 
-        $detail = ShopOrderDetail::where('id', $id)->where('order_id', $this->editingId)->first();
-        if ($detail === null) {
+        $deleted = $this->writeOrder(function () use ($id): bool {
+            $detail = ShopOrderDetail::where('id', $id)->where('order_id', $this->editingId)->first();
+            if ($detail === null) {
+                return false;
+            }
+
+            // Eloquent delete() triggers ShopOrderDetail::boot() deleting,
+            // which calls ShopProduct::updateStock() to restore stock.
+            // ⚠️  Do NOT add a manual ShopProduct::updateStock() call here —
+            // that would restore stock twice (once from the event, once manually)
+            // and silently inflate inventory.
+            $detail->delete();
+
+            AdminOrder::updateSubTotal($this->editingId);
+
+            // Record what was removed, not just the id (US-SADM-order-audit-trail AC2).
+            // Float interpolation renders cleanly (2.0 → "2", 50.5 → "50.5").
+            $this->logHistory(
+                'Remove item pID#' . $detail->product_id . ' (qty ' . (float) $detail->qty . ' @ ' . (float) $detail->price . ')',
+                $this->currentOrder()->status ?? 0
+            );
+
+            return true;
+        });
+        if (!$deleted) {
             return;
         }
-
-        $productId = $detail->product_id;
-        // Capture qty/price for the audit line before the row goes (US-SADM-order-audit-trail).
-        $removedQty = (float) $detail->qty;
-        $removedPrice = (float) $detail->price;
-
-        // Eloquent delete() triggers ShopOrderDetail::boot() deleting,
-        // which calls ShopProduct::updateStock() to restore stock.
-        // ⚠️  Do NOT add a manual ShopProduct::updateStock() call here —
-        // that would restore stock twice (once from the event, once manually)
-        // and silently inflate inventory.
-        $detail->delete();
-
-        AdminOrder::updateSubTotal($this->editingId);
-
-        // Record what was removed, not just the id (US-SADM-order-audit-trail AC2).
-        // Float interpolation renders cleanly (2.0 → "2", 50.5 → "50.5").
-        $this->logHistory(
-            'Remove item pID#' . $productId . ' (qty ' . $removedQty . ' @ ' . $removedPrice . ')',
-            $this->currentOrder()->status ?? 0
-        );
         $this->refreshOrder();
         $this->notify('success', gp247_language_render('action.update_success'));
     }

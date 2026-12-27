@@ -268,7 +268,7 @@
                                             {{ gp247_language_render('product.tax') }} (%)
                                         </label>
                                         <input type="number" :name="'products[' + idx + '][tax]'"
-                                               x-model.number="item.tax" min="0" step="0.01"
+                                               x-model.number="item.tax" min="0" step="any"
                                                @input="recalc"
                                                class="w-full rounded-md border border-gray-300 px-2 py-1.5 text-sm dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100">
                                     </div>
@@ -498,7 +498,7 @@ function orderCreate() {
             'postcode'   => old('postcode',   ''),
             'company'    => old('company',    ''),
         ]) !!},
-        products: [],
+        products: @js($oldLines ?? []),
         shipping: {!! json_encode((float) old('shipping', 0)) !!},
         discount: {!! json_encode((float) old('discount', 0)) !!},
         received: {!! json_encode((float) old('received', 0)) !!},
@@ -506,6 +506,7 @@ function orderCreate() {
 
         init() {
             if (this.exchangeRate === null) { this.updateRate(); }
+            this.products.forEach((p, idx) => { p._lastAddPrice = this.sumAddPrice(idx); });
             this.recalc();
         },
 
@@ -581,6 +582,8 @@ function orderCreate() {
             const add = this.sumAddPrice(idx);
             this.products[idx]._lastAddPrice = add;
             this.products[idx].price = parseFloat(r.price ?? 0) + add;
+            this.products[idx].limited = r.limited;
+            this.products[idx].tax = parseFloat(r.tax ?? 0);
             this.recalc();
         },
 
@@ -609,16 +612,23 @@ function orderCreate() {
         },
 
         recalc() {
-            let sub = 0, tax = 0;
-            this.products.forEach(p => {
-                const lineBase = (p.qty || 0) * (p.price || 0);
-                const lineTax  = lineBase * ((p.tax || 0) / 100);
-                sub += lineBase;
-                tax += lineTax;
+            // WHY: same steps as the server (gp247_allocate_discount + ShopOrder::lineTaxFor):
+            // the discount is shared between the lines, then each line is taxed on what is left
+            // and rounded — so the total shown is the total saved.
+            // toPrecision: 30.085 * 100 is 3008.4999… in floating point; PHP's round() reads it as 3008.5.
+            const round = v => Math.round(Number((v * 100).toPrecision(12))) / 100;
+            const lines = this.products.map(p => (p.qty || 0) * (p.price || 0));
+            const sub = lines.reduce((sum, amount) => sum + amount, 0);
+            const discount = Math.min(Math.max(this.discount || 0, 0), sub);
+            let given = 0, tax = 0;
+            lines.forEach((amount, i) => {
+                const share = discount === 0 ? 0 : (i === lines.length - 1 ? round(discount - given) : round(discount * amount / sub));
+                given += share;
+                tax += round((amount - share) * (this.products[i].tax || 0) / 100);
             });
             this.subtotal  = sub;
             this.taxTotal  = tax;
-            this.total     = sub + tax + (this.shipping || 0) - (this.discount || 0);
+            this.total     = sub + tax + (this.shipping || 0) - discount;
             this.balance   = this.total - (this.received || 0);
         },
 
@@ -630,7 +640,7 @@ function orderCreate() {
         // stock (never picked yet, or server sent null) is never blocked here; the
         // server postCreate hard-block stays the sole authority (QĐ-2/PA-Yes, UX only).
         lineBlocked(item) {
-            if (!this.stockGuard) return false;
+            if (!(item.limited ?? this.stockGuard)) return false;
             if (item.stock === null || item.stock === undefined) return false;
             return (item.qty || 0) > item.stock;
         },

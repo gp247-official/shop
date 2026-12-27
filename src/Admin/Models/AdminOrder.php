@@ -2,11 +2,10 @@
 
 namespace GP247\Shop\Admin\Models;
 
+use GP247\Shop\Models\ShopCurrency;
 use GP247\Shop\Models\ShopOrder;
 use GP247\Shop\Models\ShopOrderStatus;
 use GP247\Shop\Models\ShopOrderTotal;
-use GP247\Shop\Models\ShopOrderTransaction;
-use GP247\Shop\Models\ShopPaymentStatus;
 use GP247\Shop\Admin\Models\Concerns\ScopesDashboardStore;
 use Cache;
 
@@ -150,138 +149,57 @@ class AdminOrder extends ShopOrder
     }
 
     /**
-     * Update data when row of total change
-     * @param  [array] $row [description]
-     * @return [void]
+     * Change one amount an admin edits directly (shipping, discount, other fee), then
+     * recompute everything that follows from it.
+     *
+     * @param array{id: int|string, value: float|int, text: string} $dataRowTotal
+     * @return void
      */
     public static function updateRowOrderTotal($dataRowTotal)
     {
-        //Udate dataRowTotal
-        $upField = ShopOrderTotal::find($dataRowTotal['id']);
-        $upField->value = $dataRowTotal['value'];
-        $upField->text = $dataRowTotal['text'];
-        $upField->updated_at = gp247_time_now();
-        $upField->save();
-        $order_id = $upField->order_id;
-        $order = ShopOrder::find($order_id);
+        \DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($dataRowTotal): void {
+            $row = ShopOrderTotal::findOrFail($dataRowTotal['id']);
+            ShopOrder::lockRow($row->order_id);
+            $row->value = $dataRowTotal['value'];
+            $row->text = $dataRowTotal['text'];
+            $row->updated_at = gp247_time_now();
+            $row->save();
 
-        //Sum value item order total
-        // WHY ShopOrderTotal::signOf(): the sign of every component is declared once,
-        // in SIGN_MAP, and the stored values are non-negative magnitudes
-        // (ADR shop-admin_money-sign-convention D1/D2). Before this contract the sum
-        // added `discount` raw — correct only while discounts happened to be stored
-        // negative, which admin-created orders never did, silently turning a discount
-        // into a surcharge on the first edit (RISK-BIZ-order-sign-split).
-        $totalData = ShopOrderTotal::where('order_id', $order_id)->get();
-        $discount = $shipping = $other_fee = 0;
-        foreach ($totalData as $value) {
-            $code = $value['code'];
-            if ($code === 'discount') {
-                $discount += $value['value'];
-            } elseif ($code === 'other_fee') {
-                $other_fee += $value['value'];
-            } elseif ($code === 'shipping') {
-                $shipping += $value['value'];
+            // WHY plain sums: the stored values are non-negative magnitudes and the sign belongs
+            // to the total's formula (ADR shop-admin_money-sign-convention D1/D2). The other rows
+            // are derived from the lines, or are payments (D3).
+            $sums = ShopOrderTotal::where('order_id', $row->order_id)->get()->groupBy('code')->map->sum('value');
+            $order = ShopOrder::findOrFail($row->order_id);
+            foreach (['discount', 'shipping', 'other_fee'] as $code) {
+                $order->{$code} = $sums[$code] ?? 0;
             }
-            // subtotal/tax/total are derived from the lines, and any legacy `received`
-            // row is a payment, not a component of the document (D3).
-        }
+            $order->save();
 
-        //Update Order — only the components an admin edits directly
-        $order->discount = $discount;
-        $order->shipping = $shipping;
-        $order->other_fee = $other_fee;
-        $order->save();
-
-        // Everything downstream of those components is recomputed by the one path that
-        // owns it. Editing the discount now has to reach the LINES — it changes the
-        // taxable base of every one of them — and this method never touched
-        // shop_order_detail before. Delegating rather than re-deriving the total here is
-        // also what keeps the two recalculation paths from drifting apart
-        // (ADR shop-admin_order-discount-pre-tax D7).
-        self::updateSubTotal($order_id);
+            // The discount reaches the LINES: it changes the taxable base of every one of them
+            // (ADR shop-admin_order-discount-pre-tax D7).
+            self::updateSubTotal($row->order_id);
+        });
     }
 
-
     /**
-     * Update new sub total
-     * @param  [int] $orderId [description]
-     * @return [type]           [description]
+     * Recompute an order from its lines: discount shares, tax, total, balance, payment status.
+     * Any failure is thrown, so the caller's transaction undoes the edit that led here.
+     *
+     * @param int|string $orderId
+     * @return int 1
+     *
+     * @aidlc-story US-SADM-order-discount-pre-tax
+     * @aidlc-story US-SADM-order-payment-ledger
      */
     public static function updateSubTotal($orderId)
     {
-        try {
-            $order = self::getOrderAdmin($orderId);
-            // Discount comes off the lines BEFORE tax is charged on what remains, and the
-            // per-line shares are rewritten here rather than read: this method runs on
-            // every line edit, so an allocation that accumulated would drift silently
-            // (ADR shop-admin_order-discount-pre-tax D7/D8).
-            $sums = ShopOrder::find($orderId)->reallocateDiscountAndTax();
-            $subTotal = $sums['subtotal'];
-            $tax = $sums['tax'];
-            $order->subtotal = $subTotal;
-            $order->tax = $tax;
-            // The cap can lower the stored discount (a discount typed larger than the
-            // cart), so write back what was actually applied — otherwise the order would
-            // keep rendering a figure the totals no longer use (F17).
-            $order->discount = $sums['discount'];
-            // WHY this shape: the one formula of the sign contract — every column is a
-            // non-negative magnitude and the sign is applied here, once
-            // (ADR shop-admin_money-sign-convention D2). `other_fee` joins the sum: it
-            // was silently dropped before, so editing a line erased any surcharge.
-            // `received` stays OUT of the total and only drives the balance (D3).
-            // Read from the LEDGER, not the column: the column is a cache of
-            // Σ payment − Σ refund, and re-deriving here means a cache that drifted for
-            // any reason is corrected on the next recalculation rather than propagated
-            // (ADR shop_order-payment-ledger D2, RISK-TECH-received-derivation-drift).
-            $received = ShopOrderTransaction::netReceived($orderId);
-            $order->received = $received;
-            $total = $subTotal + $tax + $order->shipping + $order->other_fee - $order->discount;
-            $balance = $total - $received;
-            // The branch itself lives in ShopPaymentStatus::deriveFrom() — one copy for
-            // every writer (updateSubTotal, postCreate, and the payment ledger), so a
-            // rule change lands everywhere at once (NFR-MAINT-status-enum-single-source).
-            $order->payment_status = ShopPaymentStatus::deriveFrom($received, $balance);
-            $order->total = $total;
-            $order->balance = $balance;
-            $order->save();
+        \DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($orderId): void {
+            ShopOrder::lockRow($orderId);
+            $order = ShopOrder::findOrFail($orderId);
+            $order->syncOrderTotals($order->reallocateDiscountAndTax());
+        });
 
-            //Update total
-            $updateTotal = ShopOrderTotal::where('order_id', $orderId)
-                ->where('code', 'total')
-                ->first();
-            $updateTotal->value = $total;
-            $updateTotal->save();
-            
-            //Update Subtotal
-            $updateSubTotal = ShopOrderTotal::where('order_id', $orderId)
-                ->where('code', 'subtotal')
-                ->first();
-            $updateSubTotal->value = $subTotal;
-            $updateSubTotal->save();
-
-            //Update tax
-            $updateSubTotal = ShopOrderTotal::where('order_id', $orderId)
-            ->where('code', 'tax')
-            ->first();
-            $updateSubTotal->value = $tax;
-            $updateSubTotal->save();
-
-            // Keep the discount ROW in step when the cap lowered it: the row is what the
-            // detail screen and the invoice print, so leaving it showing a figure the
-            // totals no longer use would make the document contradict itself.
-            $discountRow = ShopOrderTotal::where('order_id', $orderId)
-                ->where('code', 'discount')
-                ->first();
-            if ($discountRow !== null && (float) $discountRow->value != $sums['discount']) {
-                $discountRow->value = $sums['discount'];
-                $discountRow->save();
-            }
-
-            return 1;
-        } catch (\Throwable $e) {
-            return $e->getMessage();
-        }
+        return 1;
     }
 
 
@@ -338,7 +256,7 @@ class AdminOrder extends ShopOrder
     public static function getSumOrderTotalInYear($storeId = null)
     {
         return self::scopePlacedRevenue(
-            self::selectRaw('DATE_FORMAT(created_at, "%Y-%m") AS ym, SUM(total/COALESCE(NULLIF(exchange_rate,0),1)) AS total_amount')
+            self::selectRaw('DATE_FORMAT(created_at, "%Y-%m") AS ym, SUM(total/COALESCE(NULLIF(exchange_rate,0),1) * ' . ShopCurrency::baseFactorSql() . ') AS total_amount')
                 ->whereRaw('DATE_FORMAT(created_at, "%Y-%m") >=  DATE_FORMAT(DATE_SUB(CURRENT_DATE(), INTERVAL 12 MONTH), "%Y-%m")'),
             $storeId
         )->groupBy('ym')->get();
@@ -379,7 +297,7 @@ class AdminOrder extends ShopOrder
     {
         return self::scopePlacedRevenue(
             self::selectRaw('DATE_FORMAT(created_at, "%m-%d") AS md,
-            SUM(total/COALESCE(NULLIF(exchange_rate,0),1)) AS total_amount, count(id) AS total_order')
+            SUM(total/COALESCE(NULLIF(exchange_rate,0),1) * ' . ShopCurrency::baseFactorSql() . ') AS total_amount, count(id) AS total_order')
                 ->whereRaw('created_at >=  DATE_FORMAT(DATE_SUB(CURRENT_DATE(), INTERVAL 1 MONTH), "%Y-%m-%d")'),
             $storeId
         )->groupBy('md')->get();

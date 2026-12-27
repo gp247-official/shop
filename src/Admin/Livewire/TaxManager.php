@@ -144,7 +144,7 @@ class TaxManager extends ResourcePanel
     {
         return [
             'form.name' => ['required', 'string', 'max:255'],
-            'form.value' => ['required', 'numeric', 'min:0'],
+            'form.value' => ['required', 'numeric', 'min:0', 'max:' . ShopTax::MAX_VALUE],
         ];
     }
 
@@ -180,6 +180,35 @@ class TaxManager extends ResourcePanel
             // ResourcePanel create contract: expose the new id so save() edits it in place.
             $this->editingId = (string) $created->id;
         }
+    }
+
+    /**
+     * Delete a tax, or say why it cannot be: the base screen reports success whatever the
+     * model answered.
+     *
+     * @param int|string $id
+     * @return void
+     * @throws \GP247\Core\AdminShell\Domain\AuthorizationException When denied.
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-tax-delete-guard
+     * @aidlc-adr shop-admin_tax-delete-guard
+     */
+    public function delete($id): void
+    {
+        $this->authorizeAction('delete');
+
+        $tax = $this->baseQuery()->find($id);
+        $reason = $tax?->deleteBlockReason();
+        if ($reason !== null) {
+            $this->notify('error', $reason === 'default'
+                ? gp247_language_quickly('admin.tax.delete_blocked_default', 'Cannot delete: this is the default tax of a store. Choose another default tax first.')
+                : str_replace(':count', (string) $tax->productCount(), gp247_language_quickly('admin.tax.delete_blocked_in_use', 'Cannot delete: :count products use this tax. Give them another tax first.')));
+
+            return;
+        }
+
+        parent::delete($id);
     }
 
     /**

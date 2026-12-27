@@ -2,6 +2,7 @@
 #GP247/Shop/Models/ShopOrderDetail.php
 namespace GP247\Shop\Models;
 
+use GP247\Shop\Exceptions\OutOfStockException;
 use GP247\Shop\Models\ShopProduct;
 use Illuminate\Database\Eloquent\Model;
 
@@ -36,7 +37,16 @@ class ShopOrderDetail extends Model
     {
         return $this->where('id', $id)->update($data);
     }
-    public function addNewDetail(array $data)
+    /**
+     * Write order lines and take their goods from stock.
+     *
+     * @param array<int, array<string, mixed>> $data
+     * @param bool                             $moveStock False for an order whose goods are not taken
+     *                                                    from this shop's stock (cancelled, imported).
+     * @return void
+     * @throws OutOfStockException When the stock runs out meanwhile; the caller rolls back.
+     */
+    public function addNewDetail(array $data, bool $moveStock = true)
     {
         if ($data) {
             // WHY: insert() is a query-builder write that bypasses the `creating`
@@ -46,13 +56,16 @@ class ShopOrderDetail extends Model
                 self::assertLineIntegrity($item);
             }
             $this->insert($data);
+            if (!$moveStock) {
+                return;
+            }
             //Update stock, sold
             foreach ($data as $key => $item) {
                 // Atomic decrement: throw when it refuses (a concurrent order took the
                 // stock after the caller's pre-check) so a transactional caller rolls
                 // the whole order back (ADR compat-foundation_atomic-stock-movement).
                 if (!ShopProduct::updateStock($item['product_id'], $item['qty'])) {
-                    throw new \RuntimeException(gp247_language_render('cart.item_over_qty', ['sku' => $item['sku'] ?? '', 'qty' => $item['qty']]));
+                    throw new OutOfStockException(gp247_language_render('cart.item_over_qty', ['sku' => $item['sku'] ?? '', 'qty' => $item['qty']]));
                 }
             }
         }
@@ -110,6 +123,12 @@ class ShopOrderDetail extends Model
         // ║  warning against that refactor.                                  ║
         // ╚══════════════════════════════════════════════════════════════════╝
         static::deleting(function ($model) {
+            // The goods of this order are not taken from stock (cancelled, or imported from
+            // another system): giving them back would invent inventory.
+            if (ShopOrder::where('id', $model->order_id)->value('stock_returned_at') !== null) {
+                return;
+            }
+
             ShopProduct::updateStock($model->product_id, -(float) $model->qty);
 
             // Symmetric with the stock restore above: a time-boxed sale keeps its own

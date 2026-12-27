@@ -186,6 +186,7 @@ class ShopAccountController extends RootFrontController
         // an undefined `id` and the whole save 500s (never reaching the custom-field
         // write). Inject the authenticated customer id, matching the admin edit path.
         $data['id'] = $cId;
+        $data = $this->withUntickedFields($data);
 
         $v =  $this->validator($data);
         if ($v->fails()) {
@@ -197,6 +198,30 @@ class ShopAccountController extends RootFrontController
 
         return redirect(gp247_route_front('customer.index'))
             ->with(['success' => gp247_language_render('customer.update_success')]);
+    }
+
+    /**
+     * A browser sends nothing for a checkbox group left empty, while a custom field that is not
+     * sent keeps its value. Say "empty" for the groups of a form that did send custom fields —
+     * here, so that it holds for every template.
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     *
+     * @aidlc-story US-CMP-custom-field-hardening
+     */
+    private function withUntickedFields(array $data): array
+    {
+        if (!is_array($data['fields'] ?? null)) {
+            return $data;
+        }
+        $groups = \GP247\Core\Models\AdminCustomField::where('type', (new ShopCustomer)->getTable())
+            ->where('status', 1)->where('option', 'checkbox')->pluck('code');
+        foreach ($groups as $code) {
+            $data['fields'][$code] ??= [];
+        }
+
+        return $data;
     }
 
     /**

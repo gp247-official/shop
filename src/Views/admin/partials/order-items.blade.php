@@ -103,12 +103,12 @@
             </div>
             <div>
                 <label class="mb-1 block text-xs text-gray-500 dark:text-gray-400">{{ gp247_language_render('order.price') }} {{ gp247_money_hint($cur) }}</label>
-                <input type="number" step="0.01" wire:model="itemForm.price" data-testid="shop-admin-order-item-price" class="{{ $inputCls }}">
+                <input type="number" step="0.01" wire:model.live.blur="itemForm.price" data-testid="shop-admin-order-item-price" class="{{ $inputCls }}">
                 @error('itemForm.price')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
             </div>
             <div>
                 <label class="mb-1 block text-xs text-gray-500 dark:text-gray-400">{{ gp247_language_render('order.qty') }}</label>
-                <input type="number" step="{{ gp247_qty_decimal_enabled() ? '0.01' : '1' }}" min="{{ gp247_qty_decimal_enabled() ? '0.01' : '1' }}" wire:model="itemForm.qty" data-testid="shop-admin-order-item-qty" class="{{ $inputCls }}">
+                <input type="number" step="{{ gp247_qty_decimal_enabled() ? '0.01' : '1' }}" min="{{ gp247_qty_decimal_enabled() ? '0.01' : '1' }}" wire:model.live.blur="itemForm.qty" data-testid="shop-admin-order-item-qty" class="{{ $inputCls }}">
                 @error('itemForm.qty')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
             </div>
             <div>

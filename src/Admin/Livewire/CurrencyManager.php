@@ -7,6 +7,7 @@ use GP247\Core\AdminShell\Infrastructure\HasValidationLabels;
 use GP247\Shop\Models\ShopCurrency;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 
 /**
@@ -287,6 +288,7 @@ class CurrencyManager extends ResourcePanel
      * @param array<string, mixed> $attributes Columns to write.
      * @return void
      * @throws \DomainException When the base changed since the form was opened.
+     * @throws ValidationException When the default currency of a store would be switched off.
      */
     private function write(array $data, array $attributes): void
     {
@@ -302,6 +304,12 @@ class CurrencyManager extends ResourcePanel
             // writing it would undo the rate the rebase has just computed.
             if ((bool) $currency->is_base || !empty($data['is_base'])) {
                 unset($attributes['code'], $attributes['exchange_rate'], $attributes['status']);
+            }
+            if (($attributes['status'] ?? 1) === 0 && (int) $currency->status === 1 && $currency->isStoreDefault()) {
+                throw ValidationException::withMessages(['form.status' => gp247_language_quickly(
+                    'admin.currency.deactivate_blocked_default',
+                    'This is the default currency of a store. Choose another default currency there first.'
+                )]);
             }
             $currency->update($attributes);
         } else {

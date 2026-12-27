@@ -2,6 +2,7 @@
 #GP247/Shop/Models/ShopTax.php
 namespace GP247\Shop\Models;
 
+use GP247\Core\Models\AdminConfig;
 use GP247\Core\Models\AdminStore;
 use Illuminate\Database\Eloquent\Model;
 
@@ -12,6 +13,9 @@ class ShopTax extends Model
     public $table = GP247_DB_PREFIX.'shop_tax';
     protected $guarded = [];
     protected $connection = GP247_DB_CONNECTION;
+
+    /** Highest percent the decimal(8,4) columns can hold. */
+    public const MAX_VALUE = 9999.9999;
 
     // WHY: value is decimal(8,4) since modification 20260803T223543 (ADR
     // shop-admin_tax-standardization, D1). Cast to float so reads/arithmetic keep
@@ -51,6 +55,39 @@ class ShopTax extends Model
     public function store()
     {
         return $this->belongsTo(AdminStore::class, 'store_id', 'id');
+    }
+
+    /**
+     * Why this tax cannot be deleted. Without it, every later order of the products using it
+     * would carry no tax and nothing would say so.
+     *
+     * @return string|null 'default' (default tax of a store), 'in_use' (set on products), or null when deletable.
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-tax-delete-guard
+     * @aidlc-adr shop-admin_tax-delete-guard
+     */
+    public function deleteBlockReason(): ?string
+    {
+        if (AdminConfig::where('key', 'product_tax')->where('value', (string) $this->id)->exists()) {
+            return 'default';
+        }
+
+        return $this->productCount() > 0 ? 'in_use' : null;
+    }
+
+    /**
+     * @return int Products that have this tax set on them.
+     */
+    public function productCount(): int
+    {
+        return ShopProduct::where('tax_id', (string) $this->id)->count();
+    }
+
+    protected static function boot()
+    {
+        parent::boot();
+        static::deleting(fn ($tax) => $tax->deleteBlockReason() === null ? null : false);
     }
 
     /**

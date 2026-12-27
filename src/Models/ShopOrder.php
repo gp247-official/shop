@@ -7,6 +7,8 @@ use GP247\Shop\Models\ShopOrderHistory;
 use GP247\Shop\Models\ShopOrderStatus;
 use GP247\Shop\Models\ShopOrderTotal;
 use GP247\Shop\Models\ShopProduct;
+use GP247\Shop\Shipping\ShipmentStatus;
+use GP247\Shop\Shipping\Models\ShopShipment;
 use DB;
 use Illuminate\Database\Eloquent\Model;
 
@@ -117,16 +119,16 @@ class ShopOrder extends Model
      */
     public function returnStockToInventory(): bool
     {
-        if ($this->stock_returned_at !== null) {
-            return false;
-        }
-
         // Wrap the multi-line move in a transaction so a failure part-way cannot
         // leave inventory half-returned while the marker says otherwise
         // (ADR compat-foundation_atomic-stock-movement). Returning stock is a
         // negative delta, never guarded, so updateStock() always succeeds here.
-        DB::connection(GP247_DB_CONNECTION)->transaction(function () {
-            foreach ($this->details as $detail) {
+        return DB::connection(GP247_DB_CONNECTION)->transaction(function (): bool {
+            if (!$this->lockState() || $this->stock_returned_at !== null) {
+                return false;
+            }
+
+            foreach ($this->details()->get() as $detail) {
                 ShopProduct::updateStock($detail->product_id, -$detail->qty);
 
                 // A time-boxed sale keeps its own quota next to the product stock
@@ -140,7 +142,35 @@ class ShopOrder extends Model
 
             $this->stock_returned_at = gp247_time_now();
             $this->save();
+
+            return true;
         });
+    }
+
+    /**
+     * Lock this order's row until the end of the transaction and read again the two columns
+     * that decide whether goods move. A second request that loaded the order before the first
+     * one finished waits here, then sees what the first one did.
+     *
+     * @return bool False when the order no longer exists.
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-order-cancel-restock
+     * @aidlc-adr compat-foundation_atomic-stock-movement
+     */
+    private function lockState(): bool
+    {
+        $row = DB::connection(GP247_DB_CONNECTION)->table($this->getTable())
+            ->where('id', $this->getKey())
+            ->lockForUpdate()
+            ->first(['status', 'stock_returned_at']);
+        if ($row === null) {
+            return false;
+        }
+        foreach (['status', 'stock_returned_at'] as $column) {
+            $this->attributes[$column] = $row->{$column};
+            $this->syncOriginalAttribute($column);
+        }
 
         return true;
     }
@@ -193,7 +223,11 @@ class ShopOrder extends Model
         // whole re-open back rather than leave stock negative
         // (ADR compat-foundation_atomic-stock-movement).
         try {
-            DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($details) {
+            return DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($details): bool {
+                if (!$this->lockState() || $this->stock_returned_at === null) {
+                    return false;
+                }
+
                 foreach ($details as $detail) {
                     if (!ShopProduct::updateStock($detail->product_id, $detail->qty)) {
                         throw new \RuntimeException('stock_unavailable');
@@ -211,6 +245,8 @@ class ShopOrder extends Model
 
                 $this->stock_returned_at = null;
                 $this->save();
+
+                return true;
             });
         } catch (\RuntimeException $e) {
             if ($e->getMessage() === 'stock_unavailable') {
@@ -218,8 +254,6 @@ class ShopOrder extends Model
             }
             throw $e;
         }
-
-        return true;
     }
 
     /**
@@ -366,18 +400,32 @@ class ShopOrder extends Model
      */
     private function lineTaxFor($line, float $share): float
     {
-        $lineTotal = (float) $line->total_price;
-        $storedTax = (float) $line->tax;
+        $rate = self::lineTaxRate($line);
+
+        return $rate === null ? (float) $line->tax : round(((float) $line->total_price - $share) * $rate / 100, 2);
+    }
+
+    /**
+     * Tax percent of an order line, recovered from the amount when the line was written
+     * before the `tax_rate` column existed.
+     *
+     * @param ShopOrderDetail $line
+     * @return float|null Null when it cannot be told (a tax amount on a line worth nothing).
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-order-discount-pre-tax
+     * @aidlc-adr shop-admin_order-discount-pre-tax
+     */
+    public static function lineTaxRate($line): ?float
+    {
         $rate = (float) $line->tax_rate;
-
-        if ($rate == 0 && $storedTax != 0) {
-            if ($lineTotal <= 0) {
-                return $storedTax;
-            }
-            $rate = $storedTax / $lineTotal * 100;
+        $tax = (float) $line->tax;
+        if ($rate != 0 || $tax == 0) {
+            return $rate;
         }
+        $total = (float) $line->total_price;
 
-        return round(($lineTotal - $share) * $rate / 100, 2);
+        return $total > 0 ? $tax / $total * 100 : null;
     }
 
     /**
@@ -424,9 +472,10 @@ class ShopOrder extends Model
      * order that handled money destroys the record of it. Shipping is physical: once
      * the goods have left, the order describes something that really happened — and
      * since deletion now returns stock, deleting a shipped order would credit
-     * inventory for goods sitting at a customer's address.
+     * inventory for goods sitting at a customer's address. The shipping status can be set
+     * back by hand, so a shipment that was not cancelled counts as well.
      *
-     * @return string|null Reason slug (`has_money` | `has_shipped`), or null if deletable.
+     * @return string|null Reason slug (`has_money` | `has_shipped` | `has_shipment`), or null if deletable.
      *
      * @aidlc-unit shop-admin
      * @aidlc-story US-SADM-order-delete-money-guard
@@ -443,7 +492,23 @@ class ShopOrder extends Model
             return 'has_shipped';
         }
 
+        if (ShopShipment::where('order_id', $this->id)->where('status', '!=', ShipmentStatus::CANCELLED->value)->exists()) {
+            return 'has_shipment';
+        }
+
         return null;
+    }
+
+    /**
+     * Delete the order with its lines and give the goods back, whole or not at all.
+     *
+     * @return bool|null False when refused (see deleteBlockReason()).
+     *
+     * @aidlc-story US-SADM-order-cancel-restock
+     */
+    public function delete()
+    {
+        return DB::connection(GP247_DB_CONNECTION)->transaction(fn () => parent::delete());
     }
 
     protected static function boot()
@@ -578,6 +643,10 @@ class ShopOrder extends Model
      *
      * Same status in and out is a no-op (no history noise, no events).
      *
+     * Stock, status and history are written in one transaction holding the order's row, so two
+     * requests changing the status at the same moment run one after the other. Events and plugin
+     * hooks run after it, as before; they stay inside the caller's transaction when it has one.
+     *
      * @param int   $newStatus Target ShopOrderStatus id.
      * @param array $history   Optional: content, admin_id, customer_id.
      * @return string|null Null on success; an i18n key naming the block reason
@@ -589,11 +658,45 @@ class ShopOrder extends Model
      */
     public function changeStatus(int $newStatus, array $history = []): ?string
     {
-        $old = (int) $this->status;
-        if ($old === $newStatus) {
-            return null;
+        $old = null;
+        $refused = DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($newStatus, $history, &$old): ?string {
+            if (!$this->lockState()) {
+                return 'admin.display.data_not_found';
+            }
+            $old = (int) $this->status;
+
+            return $old === $newStatus ? null : $this->writeStatus($old, $newStatus, $history);
+        });
+        if ($refused !== null || $old === $newStatus) {
+            return $refused;
         }
 
+        gp247_event_order_update_status($this);
+
+        // WHY function_exists: optional template/plugin hooks (e.g. vendor
+        // revenue settlement) — fired from the seam so EVERY path settles,
+        // not just the admin screen.
+        if ($old !== ShopOrderStatus::DONE && $newStatus === ShopOrderStatus::DONE && function_exists('gp247_order_success_finish')) {
+            gp247_order_success_finish($this->id);
+        }
+        if ($old === ShopOrderStatus::DONE && $newStatus !== ShopOrderStatus::DONE && function_exists('gp247_order_success_unfinish')) {
+            gp247_order_success_unfinish($this->id);
+        }
+
+        return null;
+    }
+
+    /**
+     * Move the goods, write the status and its history line. Runs inside changeStatus()'s
+     * transaction, on a locked row.
+     *
+     * @param int                  $old
+     * @param int                  $newStatus
+     * @param array<string, mixed> $history
+     * @return string|null I18n key of the reason when refused; nothing is written then.
+     */
+    private function writeStatus(int $old, int $newStatus, array $history): ?string
+    {
         if ($old !== ShopOrderStatus::CANCELED && $newStatus === ShopOrderStatus::CANCELED) {
             $this->returnStockToInventory();
         }
@@ -620,18 +723,6 @@ class ShopOrder extends Model
             'customer_id' => $history['customer_id'] ?? 0,
             'order_status_id' => $newStatus,
         ]);
-
-        gp247_event_order_update_status($this);
-
-        // WHY function_exists: optional template/plugin hooks (e.g. vendor
-        // revenue settlement) — fired from the seam so EVERY path settles,
-        // not just the admin screen.
-        if ($old !== ShopOrderStatus::DONE && $newStatus === ShopOrderStatus::DONE && function_exists('gp247_order_success_finish')) {
-            gp247_order_success_finish($this->id);
-        }
-        if ($old === ShopOrderStatus::DONE && $newStatus !== ShopOrderStatus::DONE && function_exists('gp247_order_success_unfinish')) {
-            gp247_order_success_unfinish($this->id);
-        }
 
         return null;
     }
@@ -1205,32 +1296,57 @@ class ShopOrder extends Model
 
         $txnId = ($txnId === '') ? null : $txnId;
 
-        if (ShopOrderTransaction::alreadyRecorded($txnId)) {
-            return ShopOrderTransaction::where('gateway_transaction_id', $txnId)->first();
-        }
+        // WHY the lock: a carrier's cash report and an admin typing the same payment would both
+        // read the ledger before either had written to it.
+        return DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($type, $amount, $method, $txnId, $paidAt, $note, $adminId): ?ShopOrderTransaction {
+            $total = self::lockRow($this->getKey());
+            if ($total !== null && !$this->isDirty('total')) {
+                // The lines may have been edited since this order was loaded.
+                $this->attributes['total'] = $total;
+                $this->syncOriginalAttribute('total');
+            }
 
-        // WHY the snapshot: the row must stay readable after the catalogue's rates move,
-        // and `amount_base` is fixed here so aggregate reports never re-convert — which
-        // is what silently mixes units once the base currency is rebased.
-        $rate = (float) ($this->exchange_rate ?: 0);
-        $movement = ShopOrderTransaction::create([
-            'order_id' => $this->id,
-            'type' => $type,
-            'amount' => $amount,
-            'amount_base' => round($rate > 0 ? $amount / $rate : $amount, 2),
-            'currency' => $this->currency,
-            'exchange_rate' => $this->exchange_rate,
-            'method' => $method,
-            'gateway_transaction_id' => $txnId,
-            'paid_at' => $paidAt ?: gp247_time_now(),
-            'admin_id' => $adminId,
-            'customer_id' => $this->customer_id,
-            'note' => $note,
-        ]);
+            if (ShopOrderTransaction::alreadyRecorded($txnId)) {
+                return ShopOrderTransaction::where('gateway_transaction_id', $txnId)->first();
+            }
 
-        $this->recalcReceived();
+            // WHY the snapshot: the row must stay readable after the catalogue's rates move,
+            // and `amount_base` is fixed here so aggregate reports never re-convert — which
+            // is what silently mixes units once the base currency is rebased.
+            $rate = (float) ($this->exchange_rate ?: 0);
+            $movement = ShopOrderTransaction::create([
+                'order_id' => $this->id,
+                'type' => $type,
+                'amount' => $amount,
+                'amount_base' => round($rate > 0 ? $amount / $rate : $amount, 2),
+                'currency' => $this->currency,
+                'exchange_rate' => $this->exchange_rate,
+                'method' => $method,
+                'gateway_transaction_id' => $txnId,
+                'paid_at' => $paidAt ?: gp247_time_now(),
+                'admin_id' => $adminId,
+                'customer_id' => $this->customer_id,
+                'note' => $note,
+            ]);
 
-        return $movement;
+            $this->recalcReceived();
+
+            return $movement;
+        });
+    }
+
+    /**
+     * Hold an order's row until the end of the current transaction, so that whoever changes
+     * its lines, status or money waits for its turn.
+     *
+     * @param int|string $id Order id.
+     * @return string|null The order's current total, null when the order does not exist.
+     *
+     * @aidlc-story US-SADM-order-payment-ledger
+     */
+    public static function lockRow($id): ?string
+    {
+        return DB::connection(GP247_DB_CONNECTION)->table((new self)->getTable())->where('id', $id)->lockForUpdate()->value('total');
     }
 
     /**

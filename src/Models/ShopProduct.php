@@ -1,6 +1,7 @@
 <?php
 namespace GP247\Shop\Models;
 
+use GP247\Shop\Exceptions\OutOfStockException;
 use GP247\Shop\Models\ShopAttributeGroup;
 use GP247\Shop\Models\ShopCategory;
 use GP247\Shop\Models\ShopProductCategory;
@@ -760,35 +761,52 @@ class ShopProduct extends Model
     public static function updateStock($product_id, $qty_change): bool
     {
         $qtyChange = (float) $qty_change;
-        $storeId = config('app.storeId');
-
-        // Enforce availability only when DECREMENTING and the shop both manages
-        // stock and forbids overselling — same predicate as hasStockForOrder().
-        $enforce = $qtyChange > 0
-            && !gp247_config('product_buy_out_of_stock', $storeId)
-            && !empty(gp247_config('product_stock', $storeId));
-
-        if (!self::applyStockDelta($product_id, $qtyChange, $enforce)) {
-            return false;
-        }
-
-        // Build product: each component moves by qty × its build quantity, under
-        // the same atomic rule. A short component fails the whole call so a
-        // transactional caller rolls the order back.
         $product = self::find($product_id);
-        if ($product && $product->kind == GP247_PRODUCT_BUILD) {
-            foreach ($product->builds as $build) {
-                $component = $build->product;
-                if ($component === null) {
-                    continue;
-                }
-                if (!self::applyStockDelta($component->id, $qtyChange * (float) $build->quantity, $enforce)) {
+
+        // Enforce availability only when DECREMENTING — same predicate as hasStockForOrder().
+        $enforce = $qtyChange > 0 && $product !== null && $product->stockIsLimited();
+
+        try {
+            // WHY a transaction of its own: a component running short must also undo what was
+            // already taken from the build and its other components, whoever the caller is.
+            return \DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($product_id, $product, $qtyChange, $enforce): bool {
+                if (!self::applyStockDelta($product_id, $qtyChange, $enforce)) {
                     return false;
                 }
-            }
-        }
 
-        return true;
+                // Build product: each component moves by qty × its build quantity, under
+                // the same atomic rule.
+                if ($product && $product->kind == GP247_PRODUCT_BUILD) {
+                    foreach ($product->builds as $build) {
+                        $component = $build->product;
+                        if ($component !== null && !self::applyStockDelta($component->id, $qtyChange * (float) $build->quantity, $enforce)) {
+                            throw new OutOfStockException('A component is out of stock.');
+                        }
+                    }
+                }
+
+                return true;
+            });
+        } catch (OutOfStockException) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether this product can only be sold up to its stock. Read from the store that owns the
+     * product: an admin or a marketplace sells it from another store's site.
+     *
+     * @return bool
+     *
+     * @aidlc-unit compat-foundation
+     * @aidlc-story US-CMP-atomic-stock-movement
+     * @aidlc-story US-SADM-order-stock-parity
+     */
+    public function stockIsLimited(): bool
+    {
+        $storeId = $this->store_id ?: config('app.storeId');
+
+        return !gp247_config('product_buy_out_of_stock', $storeId) && !empty(gp247_config('product_stock', $storeId));
     }
 
     /**
@@ -873,7 +891,8 @@ class ShopProduct extends Model
 
         $affected = $query->update([
             'stock' => \DB::raw('stock - ' . $q),
-            'sold' => \DB::raw('sold + ' . $q),
+            // A return can exceed what this shop counted as sold (goods sold before it did).
+            'sold' => \DB::raw('CASE WHEN sold + (' . $q . ') < 0 THEN 0 ELSE sold + (' . $q . ') END'),
         ]);
         if ($affected > 0) {
             // WHY explicit: a query-builder update fires no model event (ADR api-admin-write_model-hook-event-emission).
@@ -903,13 +922,7 @@ class ShopProduct extends Model
      */
     public function hasStockForOrder($qty): bool
     {
-        $storeId = config('app.storeId');
-        if (gp247_config('product_buy_out_of_stock', $storeId)
-            || empty(gp247_config('product_stock', $storeId))) {
-            return true;
-        }
-
-        return $this->stock >= (float) $qty;
+        return !$this->stockIsLimited() || $this->stock >= (float) $qty;
     }
 
     /**

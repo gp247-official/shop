@@ -487,7 +487,8 @@ class ShipmentService
         if (!ShippingSettings::codAutoRecord((string) $shipment->store_id)) {
             return;
         }
-        $order = ShopOrder::find($shipment->order_id);
+        // Read under the order's lock: a payment typed at the same moment must not be collected twice.
+        $order = ShopOrder::query()->lockForUpdate()->find($shipment->order_id);
         if ($order === null || (float) $order->balance <= 0) {
             return;
         }

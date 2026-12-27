@@ -19,7 +19,7 @@
             @include('gp247-admin::partials.store-scope-picker', ['testid' => 'tax-store-select'])
             <x-gp247::input :label="gp247_language_render('admin.tax.name')" name="name"
                 wire:model="form.name" :error="$errors->first('form.name')" required />
-            <x-gp247::input type="number" step="0.01" min="0" :label="gp247_language_render('admin.tax.value')"
+            <x-gp247::input type="number" step="any" min="0" :label="gp247_language_render('admin.tax.value')"
                 name="value" wire:model="form.value" :error="$errors->first('form.value')" required />
             <div class="flex items-center justify-end border-t border-gray-200 pt-4 dark:border-gray-700">
                 <x-gp247::button type="submit" wire:loading.attr="disabled">

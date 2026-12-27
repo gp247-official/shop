@@ -6,10 +6,13 @@ use GP247\Core\AdminShell\Infrastructure\ResourcePanel;
 use GP247\Core\Models\AdminCountry;
 use GP247\Shop\Admin\Livewire\Concerns\HasOrderItems;
 use GP247\Shop\Admin\Models\AdminOrder;
+use GP247\Shop\Exceptions\OutOfStockException;
+use GP247\Shop\Models\ShopOrder;
 use GP247\Shop\Models\ShopOrderTransaction;
 use GP247\Shop\Models\ShopOrderStatus;
 use GP247\Shop\Models\ShopPaymentStatus;
 use GP247\Shop\Models\ShopShippingStatus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -480,6 +483,37 @@ class OrderManager extends ResourcePanel
     }
 
     /**
+     * Change the order's lines or fees, whole or not at all: goods, lines, totals and history
+     * are written in one transaction holding the order's row. When something fails nothing is
+     * saved and the admin is told so.
+     *
+     * @param \Closure $write Returns false when it refused (having told the admin why).
+     * @return bool True when the change was saved.
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-order-stock-parity
+     * @aidlc-adr compat-foundation_atomic-stock-movement
+     */
+    private function writeOrder(\Closure $write): bool
+    {
+        try {
+            return (bool) DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($write): bool {
+                ShopOrder::lockRow($this->editingId);
+
+                // Someone may have finalised the order since this screen was loaded.
+                return $this->guardEditable($this->currentOrder()) && $write();
+            });
+        } catch (OutOfStockException $e) {
+            $this->notify('error', $e->getMessage());
+        } catch (\Throwable $e) {
+            report($e);
+            $this->notify('error', gp247_language_quickly('admin.order.edit_failed', 'Nothing was saved: the order could not be updated. Please try again.'));
+        }
+
+        return false;
+    }
+
+    /**
      * Reload the detail sub-state after a mutation.
      *
      * @return void
@@ -926,17 +960,24 @@ class OrderManager extends ResourcePanel
         }
 
         $order = $this->currentOrder();
-        AdminOrder::updateRowOrderTotal([
-            'id' => $row->id,
-            'code' => $row->code,
-            'value' => $new,
-            'text' => gp247_currency_render_symbol($new, (string) ($order->currency ?? '')),
-        ]);
+        $saved = $this->writeOrder(function () use ($row, $order, $old, $new): bool {
+            AdminOrder::updateRowOrderTotal([
+                'id' => $row->id,
+                'code' => $row->code,
+                'value' => $new,
+                'text' => gp247_currency_render_symbol($new, (string) ($order->currency ?? '')),
+            ]);
 
-        $this->logHistory(
-            'Change <b>' . $row->code . "</b> from '" . $old . "' to '" . $new . "'",
-            (int) ($order->status ?? 0),
-        );
+            $this->logHistory(
+                'Change <b>' . $row->code . "</b> from '" . $old . "' to '" . $new . "'",
+                (int) ($order->status ?? 0),
+            );
+
+            return true;
+        });
+        if (!$saved) {
+            return;
+        }
 
         $this->refreshOrder();
         $this->notify('success', gp247_language_render('action.update_success'));
@@ -994,7 +1035,7 @@ class OrderManager extends ResourcePanel
             return;
         }
 
-        if ($this->periodIsClosed($paidAt)) {
+        if ($this->periodIsClosed($paidAt, (string) $order->store_id)) {
             return;
         }
 
@@ -1053,18 +1094,33 @@ class OrderManager extends ResourcePanel
             return;
         }
 
-        if ($this->periodIsClosed($paidAt)) {
+        if ($this->periodIsClosed($paidAt, (string) $order->store_id)) {
             return;
         }
 
-        $movement = $order->recordRefund(
-            (float) $value,
-            $method ?: ($order->payment_method ?: null),
-            null,
-            $paidAt ?: null,
-            null,
-            $this->adminId() ?: null
-        );
+        // WHY only here: a gateway or a carrier reports money that has already moved, so it is
+        // always recorded; what a person types is checked against what the order holds.
+        $movement = DB::connection(GP247_DB_CONNECTION)->transaction(function () use ($order, $value, $paidAt, $method) {
+            ShopOrder::lockRow($order->id);
+            $held = ShopOrderTransaction::netReceived($order->id);
+            if ((float) $value > round($held, 2) + 0.001) {
+                $this->notify('error', str_replace(':amount', gp247_currency_render_symbol(max(0, $held), (string) $order->currency), gp247_language_quickly(
+                    'admin.order.refund_over_received',
+                    'The refund cannot exceed what this order has received (:amount).'
+                )));
+
+                return null;
+            }
+
+            return $order->recordRefund(
+                (float) $value,
+                $method ?: ($order->payment_method ?: null),
+                null,
+                $paidAt ?: null,
+                null,
+                $this->adminId() ?: null
+            );
+        });
 
         if ($movement === null) {
             return;
@@ -1208,20 +1264,21 @@ class OrderManager extends ResourcePanel
      * refusing to record it would not un-take the customer's money, it would just leave
      * the books missing a payment that exists.
      *
-     * @param string|null $paidAt Date the money moved; today when omitted.
+     * @param string|null $paidAt  Date the money moved; today when omitted.
+     * @param string      $storeId Store of the ORDER: the root admin records money for every
+     *                             store, and each store closes its own books.
      * @return bool True when the entry was refused (and the admin told why).
      *
      * @aidlc-unit shop-admin
      * @aidlc-adr shop_order-payment-ledger
      */
-    private function periodIsClosed(?string $paidAt): bool
+    private function periodIsClosed(?string $paidAt, string $storeId): bool
     {
         if (!function_exists('inout_check_period_closed')) {
             return false;
         }
 
         $date = $paidAt ?: date('Y-m-d');
-        $storeId = $this->storeId();
 
         if (!inout_check_period_closed($storeId, $date)) {
             return false;

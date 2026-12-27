@@ -5,6 +5,8 @@
 namespace GP247\Shop\Models;
 
 use Cart;
+use GP247\Core\Models\AdminConfig;
+use GP247\Core\Models\AdminStore;
 use GP247\Shop\Services\CartItem;
 use Illuminate\Database\Eloquent\Model;
 
@@ -27,6 +29,9 @@ class ShopCurrency extends Model
     protected static $checkListCurrency = [];
     protected $guarded                  = [];
     protected $connection = GP247_DB_CONNECTION;
+
+    /** Config key (global) holding every change of the base currency, oldest first. */
+    public const BASE_CHANGES_KEY = 'shop_base_currency_changes';
 
     /**
      * WHY float, not decimal:6: exchange_rate is stored as decimal(16,6) (exact)
@@ -359,7 +364,7 @@ class ShopCurrency extends Model
      *
      * The invariant is derived from live data and keyed on the portable
      * business key `code` (never the surrogate id): a currency is protected
-     * when it is the base currency, is the store default, is referenced by any
+     * when it is the base currency, is the default of any store, is referenced by any
      * order, or is the last active currency.
      *
      * WHY gp247_store_info('currency') rather than self::getCode(): the admin
@@ -381,7 +386,7 @@ class ShopCurrency extends Model
         if ((bool) $this->is_base === true) {
             return 'base';
         }
-        if ($this->code === gp247_store_info('currency')) {
+        if ($this->isStoreDefault()) {
             return 'default';
         }
         if (ShopOrder::where('currency', $this->code)->exists()) {
@@ -393,6 +398,21 @@ class ShopCurrency extends Model
             return 'last_active';
         }
         return null;
+    }
+
+    /**
+     * Whether a store sells in this currency by default. Without it, that store would quietly
+     * show and take orders in another one — so it can be neither deleted nor switched off.
+     *
+     * @return bool
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-currency-delete-guard
+     * @aidlc-adr shop-admin_currency-delete-guard
+     */
+    public function isStoreDefault(): bool
+    {
+        return $this->code === gp247_store_info('currency') || AdminStore::where('currency', $this->code)->exists();
     }
 
     protected static function boot()
@@ -443,6 +463,7 @@ class ShopCurrency extends Model
      *      admin choice).
      *   4. Swap the is_base flag: NEW = 1, OLD = 0.
      *   5. Refuse (roll back) when any rate ended up at 0 in decimal(16,6).
+     *   6. Write the change down (baseFactorSql() reads it).
      * Order snapshots (shop_order*) are immutable and intentionally untouched.
      *
      * @param string $newBaseCode        Code of the currency to become the base; must be active and not already the base.
@@ -516,11 +537,79 @@ class ShopCurrency extends Model
             if ($connection->table($prefix . 'shop_currency')->where('exchange_rate', '<=', 0)->exists()) {
                 throw new \InvalidArgumentException('A currency rate would round to zero after the rebase.');
             }
+
+            self::recordBaseChange($oldBaseCode, $newBaseCode, $r);
         });
+        AdminConfig::forgetMemo();
 
         // Live-request caches now hold pre-rebase base/rates — clear them so the
         // rest of the request (and the redirect that follows) reads fresh data.
         self::resetStaticCache();
+    }
+
+    /**
+     * Append one change of the base currency. Runs inside rebase()'s transaction, whose lock on
+     * the currency rows keeps two changes from overwriting each other's entry.
+     *
+     * @param string $from
+     * @param string $to
+     * @param float  $factor Units of the new base per unit of the old one.
+     * @return void
+     *
+     * @aidlc-story US-SADM-revenue-semantics
+     */
+    private static function recordBaseChange(string $from, string $to, float $factor): void
+    {
+        $changes = self::baseChanges();
+        $changes[] = ['at' => now()->format('Y-m-d H:i:s'), 'from' => $from, 'to' => $to, 'factor' => self::sqlNumericLiteral($factor)];
+        AdminConfig::updateOrCreate(
+            ['key' => self::BASE_CHANGES_KEY, 'store_id' => (string) GP247_STORE_ID_GLOBAL],
+            ['group' => 'gp247_cart', 'code' => 'currency_history', 'value' => json_encode($changes), 'sort' => 0]
+        );
+    }
+
+    /**
+     * @return list<array{at: string, from: string, to: string, factor: string}> Well-formed entries, oldest first.
+     */
+    private static function baseChanges(): array
+    {
+        $value = AdminConfig::where('key', self::BASE_CHANGES_KEY)->where('store_id', (string) GP247_STORE_ID_GLOBAL)->value('value');
+        $changes = json_decode((string) $value, true);
+
+        return array_values(array_filter(is_array($changes) ? $changes : [], fn ($change) => is_array($change)
+            && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', (string) ($change['at'] ?? '')) === 1
+            && is_numeric($change['factor'] ?? null) && (float) $change['factor'] > 0));
+    }
+
+    /**
+     * SQL factor that turns an amount in the base currency of the day a row was created into the
+     * base currency of today. '1' on a site that never changed its base.
+     *
+     * An order keeps the rate it was placed with, measured against the base of that day. Adding
+     * orders from both sides of a change without this would add two currencies together.
+     *
+     * @param string $createdAt Column holding the creation time (a name written in code, never input).
+     * @return string
+     *
+     * @aidlc-unit shop-admin
+     * @aidlc-story US-SADM-revenue-semantics
+     * @aidlc-adr shop-admin_revenue-semantics
+     */
+    public static function baseFactorSql(string $createdAt = 'created_at'): string
+    {
+        $changes = self::baseChanges();
+        if ($changes === []) {
+            return '1';
+        }
+        $whens = '';
+        $factor = 1.0;
+        // From the latest change back: a row older than it went through this change and all later ones.
+        foreach (array_reverse($changes) as $change) {
+            $factor *= (float) $change['factor'];
+            $whens = " WHEN {$createdAt} <= '{$change['at']}' THEN " . sprintf('%.12F', $factor) . $whens;
+        }
+
+        return 'CASE' . $whens . ' ELSE 1 END';
     }
 
     /**

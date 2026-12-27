@@ -3,6 +3,7 @@ namespace GP247\Shop\Admin\Controllers;
 
 use GP247\Core\Controllers\RootAdminController;
 use GP247\Core\Models\AdminStore;
+use GP247\Shop\Exceptions\OutOfStockException;
 use GP247\Shop\Models\ShopAttributeGroup;
 use GP247\Core\Models\AdminCountry;
 use GP247\Shop\Models\ShopCurrency;
@@ -14,8 +15,8 @@ use GP247\Shop\Models\ShopPaymentStatus;
 use GP247\Shop\Models\ShopShippingStatus;
 use GP247\Shop\Admin\Models\AdminCustomer;
 use GP247\Shop\Admin\Models\AdminOrder;
-use GP247\Shop\Admin\Models\AdminProduct;
 use GP247\Shop\Models\ShopOrderTotal;
+use GP247\Shop\Models\ShopTax;
 use Validator;
 
 class AdminOrderController extends RootAdminController
@@ -114,6 +115,7 @@ class AdminOrderController extends RootAdminController
         // redundant and hidden (US-admin-shell-store-scope-ui-root-only). store_id is still
         // resolved from the session for them in postCreate().
         $data['showStorePicker'] = $multiStore && $showAll;
+        $data['oldLines'] = $this->oldLines();
 
         return view('gp247-shop-admin::order-create')
             ->with($data);
@@ -141,6 +143,11 @@ class AdminOrderController extends RootAdminController
             'shipping'        => 'nullable|numeric|min:0',
             'discount'        => 'nullable|numeric|min:0',
             'received'        => 'nullable|numeric|min:0',
+            'products'              => 'required|array|min:1',
+            'products.*.product_id' => 'required|string',
+            'products.*.qty'        => 'required|' . gp247_qty_rule() . '|gt:0',
+            'products.*.price'      => 'nullable|numeric|min:0',
+            'products.*.tax'        => 'nullable|numeric|min:0|max:' . ShopTax::MAX_VALUE,
         ];
         if (gp247_config('use_payment')) {
             $validate['payment_method'] = 'required';
@@ -226,7 +233,20 @@ class AdminOrderController extends RootAdminController
         ];
 
 
-        $validator = Validator::make($data, $validate, $messages);
+        // Security: a store-scoped admin may only create orders for THEIR store — force
+        // store_id to the session store, ignoring any posted value (defence against a
+        // forged store_id). The root admin keeps the store chosen on the form.
+        $multiStore = gp247_store_check_multi_partner_installed() || gp247_store_check_multi_store_installed();
+        [$scopeStore, $showAll] = $this->adminScopeStore($multiStore);
+        if (!$showAll && $multiStore) {
+            $data['store_id'] = (string) $scopeStore;
+        }
+
+        $validator = Validator::make($data, $validate, $messages)->setAttributeNames($this->lineLabels($data));
+        $products = [];
+        $validator->after(function ($validator) use ($data, $multiStore, &$products): void {
+            $products = $this->orderableProducts($validator, $data, $multiStore);
+        });
 
         if ($validator->fails()) {
             return redirect()->back()
@@ -244,15 +264,6 @@ class AdminOrderController extends RootAdminController
                 ->withInput();
         }
         $data = array_merge($data, $addressResolution->values);
-
-        // Security: a store-scoped admin may only create orders for THEIR store — force
-        // store_id to the session store, ignoring any posted value (defence against a
-        // forged store_id). The root admin keeps the store chosen on the form.
-        $multiStore = gp247_store_check_multi_partner_installed() || gp247_store_check_multi_store_installed();
-        [$scopeStore, $showAll] = $this->adminScopeStore($multiStore);
-        if (!$showAll && $multiStore) {
-            $data['store_id'] = (string) $scopeStore;
-        }
 
         //Create new order
         $dataCreate = [
@@ -287,6 +298,12 @@ class AdminOrderController extends RootAdminController
             $dataCreate['address_meta'] = $addressResolution->meta;
         }
         $dataCreate = gp247_text_plain($dataCreate, [], true);
+        // An order that is born cancelled holds no goods: nothing is taken from stock now, and
+        // reopening it takes them (US-SADM-order-stock-parity).
+        $takesStock = (int) $dataCreate['status'] !== ShopOrderStatus::CANCELED;
+        if (!$takesStock) {
+            $dataCreate['stock_returned_at'] = gp247_time_now();
+        }
         // WHY: create order + line items + totals and decrement stock atomically,
         // parity with the storefront ShopOrder::createOrder (US-SADM-order-stock-parity,
         // ADR shop-admin_order-stock-parity). A partial failure must not leave an
@@ -295,85 +312,61 @@ class AdminOrderController extends RootAdminController
             \DB::connection(GP247_DB_CONNECTION)->beginTransaction();
             $order = AdminOrder::create($dataCreate);
 
-            // Process products if any
             $subtotal = 0;
-            $taxTotal = 0;
-            if (!empty($data['products']) && is_array($data['products'])) {
-                foreach ($data['products'] as $item) {
-                    if (!empty($item['product_id'])) {
-                        $product = (new AdminProduct)->getDetail($item['product_id']);
-                        if ($product) {
-                            // WHY: rounding precision follows product_qty_decimal (modification
-                            // 20260705T093328, ADR-016) — whole units by default, 2dp when enabled.
-                            $qty = round((float)($item['qty'] ?? 1), gp247_qty_decimal_enabled() ? 2 : 0);
-                            $price = (float)($item['price'] ?? 0);
-                            $tax = (float)($item['tax'] ?? 0);
+            foreach ($data['products'] as $index => $item) {
+                $product = $products[$index];
+                // WHY: rounding precision follows product_qty_decimal (modification
+                // 20260705T093328, ADR-016) — whole units by default, 2dp when enabled.
+                $qty = round((float) $item['qty'], gp247_qty_decimal_enabled() ? 2 : 0);
+                $price = (float) ($item['price'] ?? 0);
+                // The percent the admin sees on the line is the one the order keeps, 0
+                // included; a caller that sends none gets the product's.
+                $taxRate = array_key_exists('tax', $item) ? round((float) $item['tax'], 4) : (float) $product->getTaxValue();
 
-                            // WHY: the form field is a tax RATE (%) for convenient entry,
-                            // but the persisted line must follow the shared contract
-                            // (domain model shop_order-line-item / NFR-MAINT-order-line-truth):
-                            // detail.tax is an AMOUNT and total_price excludes tax —
-                            // otherwise AdminOrder::updateSubTotal (which sums total_price
-                            // as subtotal and tax as amount) double-counts tax and reads
-                            // the percent as money on the first later edit.
-                            // @aidlc-unit shop-admin
-                            // @aidlc-story US-SADM-order-create-line-normalization
-                            // @aidlc-adr storefront_order-line-effective-price
-                            $itemSubtotal = $qty * $price;
-                            $itemTax = $itemSubtotal * $tax / 100;
+                // WHY: the persisted line follows the shared contract (domain model
+                // shop_order-line-item / NFR-MAINT-order-line-truth): detail.tax is an
+                // AMOUNT and total_price excludes tax.
+                $itemSubtotal = $qty * $price;
+                $subtotal += $itemSubtotal;
 
-                            $subtotal += $itemSubtotal;
-                            $taxTotal += $itemTax;
-
-                            // WHY: unified hard block across front + admin (ADR
-                            // shop-admin_order-stock-parity, revised 2026-08-16 /
-                            // modification 20260816T175134). Reject over-stock BEFORE
-                            // writing the line; the throw rolls back the whole
-                            // transaction so no partial order is left behind. To sell
-                            // beyond stock, enable product_buy_out_of_stock.
-                            if (!$product->hasStockForOrder($qty)) {
-                                throw new \Exception(gp247_language_render('cart.item_over_qty', ['sku' => $product->sku, 'qty' => $qty]));
-                            }
-
-                            // WHY: rebuild the attribute selection server-side (add_price
-                            // from the DB, never client input) and require a complete
-                            // selection when the product has attributes — a missing/partial
-                            // pick throws and rolls back the whole order, so no line lands
-                            // without its variant (US-SADM-order-item-attribute-select,
-                            // NFR-SEC-attribute-price-integrity). A product with no
-                            // attributes yields [] and stores null (unchanged behaviour).
-                            $options = gp247_cart_options_complete($item['product_id'], $item['attributes'] ?? []);
-                            if ($options === false) {
-                                throw new \Exception(gp247_language_render('product.please_select_attribute'));
-                            }
-                            $attribute = $options === [] ? null : json_encode($options);
-
-                            // WHY: addNewDetail inserts AND decrements stock/sold (parity with
-                            // storefront createOrder + postAddItem). The previous
-                            // ShopOrderDetail::create() left stock untouched → oversell
-                            // (RISK-BIZ-admin-oversell).
-                            (new ShopOrderDetail)->addNewDetail([[
-                                'id' => gp247_uuid(),
-                                'order_id' => $order->id,
-                                'product_id' => $item['product_id'],
-                                'name' => $item['name'] ?? $product->name,
-                                'sku' => $product->sku,
-                                'price' => $price,
-                                'qty' => $qty,
-                                'total_price' => $itemSubtotal,
-                                'tax' => $itemTax,
-                                // Freeze the rate on the document (D5) — the amount above
-                                // is re-derived from it once the discount is allocated.
-                                'tax_rate' => (float) $product->getTaxValue(),
-                                'attribute' => $attribute,
-                                'currency' => $data['currency'],
-                                'exchange_rate' => $data['exchange_rate'],
-                                'store_id' => $dataCreate['store_id'],
-                                'created_at' => gp247_time_now(),
-                            ]]);
-                        }
-                    }
+                // WHY: unified hard block across front + admin (ADR
+                // shop-admin_order-stock-parity, revised 2026-08-16). Reject over-stock
+                // BEFORE writing the line; the throw rolls back the whole transaction.
+                // To sell beyond stock, enable product_buy_out_of_stock.
+                if ($takesStock && !$product->hasStockForOrder($qty)) {
+                    throw new OutOfStockException(gp247_language_render('cart.item_over_qty', ['sku' => $product->sku, 'qty' => $qty]));
                 }
+
+                // WHY: rebuild the attribute selection server-side (add_price from the DB,
+                // never client input) and require a complete selection when the product has
+                // attributes (US-SADM-order-item-attribute-select,
+                // NFR-SEC-attribute-price-integrity). No attributes yields [] and stores null.
+                $options = gp247_cart_options_complete($item['product_id'], $item['attributes'] ?? []);
+                if ($options === false) {
+                    throw new \Exception(gp247_language_render('product.please_select_attribute'));
+                }
+
+                // WHY: addNewDetail inserts AND decrements stock/sold (parity with
+                // storefront createOrder; RISK-BIZ-admin-oversell).
+                (new ShopOrderDetail)->addNewDetail([[
+                    'id' => gp247_uuid(),
+                    'order_id' => $order->id,
+                    'product_id' => $item['product_id'],
+                    'name' => ($item['name'] ?? '') ?: ($product->getName() ?: $product->sku),
+                    'sku' => $product->sku,
+                    'price' => $price,
+                    'qty' => $qty,
+                    'total_price' => $itemSubtotal,
+                    // Freeze the rate on the document (D5); the amount is re-derived from it
+                    // once the discount is allocated.
+                    'tax' => round($itemSubtotal * $taxRate / 100, 2),
+                    'tax_rate' => $taxRate,
+                    'attribute' => $options === [] ? null : json_encode($options),
+                    'currency' => $data['currency'],
+                    'exchange_rate' => $data['exchange_rate'],
+                    'store_id' => $dataCreate['store_id'],
+                    'created_at' => gp247_time_now(),
+                ]], $takesStock);
             }
 
             // Get shipping, discount and received from form.
@@ -481,6 +474,105 @@ class AdminOrderController extends RootAdminController
         }
 
         return $redirect;
+    }
+
+    /**
+     * Labels of the line fields ("#2 Quantity"), so an error says which line it is about.
+     *
+     * @param array<string, mixed> $data Posted form.
+     * @return array<string, string>
+     *
+     * @aidlc-story US-SADM-order-create-line-normalization
+     */
+    private function lineLabels(array $data): array
+    {
+        $labels = ['products' => gp247_language_render('order.product')];
+        $fields = ['product_id' => 'order.product', 'qty' => 'product.quantity', 'price' => 'product.price', 'tax' => 'product.tax'];
+        foreach (array_keys((array) ($data['products'] ?? [])) as $position => $index) {
+            foreach ($fields as $field => $label) {
+                $labels['products.' . $index . '.' . $field] = '#' . ($position + 1) . ' ' . gp247_language_render($label);
+            }
+        }
+
+        return $labels;
+    }
+
+    /**
+     * The product of every line, or a named error on the line that cannot be sold: the product
+     * is gone, is a group (a container without price), or belongs to another store. A hidden
+     * product is accepted — an order taken by phone may well be for one.
+     *
+     * @param \Illuminate\Validation\Validator $validator
+     * @param array<string, mixed>             $data       Posted form, store already forced.
+     * @param bool                             $multiStore
+     * @return array<int|string, ShopProduct> Line index => product.
+     *
+     * @aidlc-story US-SADM-order-create-line-normalization
+     */
+    private function orderableProducts($validator, array $data, bool $multiStore): array
+    {
+        $products = [];
+        $position = 0;
+        foreach (is_array($data['products'] ?? null) ? $data['products'] : [] as $index => $item) {
+            $position++;
+            $id = is_array($item) ? ($item['product_id'] ?? null) : null;
+            if (!is_string($id) || $id === '') {
+                continue; // the rule of the field reports it
+            }
+            $product = ShopProduct::whereKey($id)
+                ->where('kind', '!=', GP247_PRODUCT_GROUP)
+                ->when($multiStore && !empty($data['store_id']), fn ($query) => $query->where('store_id', (string) $data['store_id']))
+                ->first();
+            if ($product === null) {
+                $validator->errors()->add('products.' . $index . '.product_id', '#' . $position . ' ' . gp247_language_quickly(
+                    'admin.order.line_product_unavailable',
+                    'This product cannot be sold in this order: it was deleted, is a product group, or belongs to another store.'
+                ));
+                continue;
+            }
+            $products[$index] = $product;
+        }
+
+        return $products;
+    }
+
+    /**
+     * Lines of a refused form, in the shape the screen keeps them, so nothing has to be typed again.
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @aidlc-story US-SADM-order-create-line-normalization
+     */
+    private function oldLines(): array
+    {
+        $lines = [];
+        $groupNames = null;
+        foreach (is_array(old('products')) ? old('products') : [] as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $id = is_string($item['product_id'] ?? null) ? $item['product_id'] : '';
+            $product = $id !== '' ? ShopProduct::find($id) : null;
+            $groupNames ??= ShopAttributeGroup::pluck('name', 'id');
+            $name = is_string($item['name'] ?? null) ? $item['name'] : '';
+            $lines[] = [
+                'product_id' => $product !== null ? $id : '',
+                'name' => $name,
+                'sku' => (string) ($product->sku ?? ''),
+                'qty' => (float) ($item['qty'] ?? 1),
+                'price' => (float) ($item['price'] ?? 0),
+                'tax' => (float) ($item['tax'] ?? 0),
+                'stock' => $product !== null ? (float) $product->stock : null,
+                'limited' => $product !== null && $product->stockIsLimited(),
+                'search' => $product !== null ? $product->sku . ' — ' . $name : '',
+                'results' => [],
+                'open' => false,
+                'attributeGroups' => $product !== null ? $this->productAttributeGroups($product->id, $groupNames) : [],
+                'attributes' => (object) array_filter((array) ($item['attributes'] ?? []), 'is_string'),
+            ];
+        }
+
+        return $lines;
     }
 
     /**
@@ -616,6 +708,10 @@ class AdminOrderController extends RootAdminController
                     // The formatted 'stock' above may carry a thousands separator and is
                     // not safe to compare numerically.
                     'stock_raw' => (float) $product->stock,
+                    // Decided by the store that owns the product, like the check on save.
+                    'limited' => $product->stockIsLimited(),
+                    // Percent pre-filled on the line; the order keeps what the line shows.
+                    'tax' => (float) $product->getTaxValue(),
                     // WHY: ship the attribute groups + options so the Alpine create
                     // screen can render one <select> per group and suggest the
                     // effective price (US-SADM-order-item-attribute-select). add_price

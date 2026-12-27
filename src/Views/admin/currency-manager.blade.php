@@ -61,7 +61,7 @@
                 <x-gp247::input type="number" min="0" :label="gp247_language_render('admin.sort')"
                     name="sort" wire:model="form.sort" :error="$errors->first('form.sort')" required />
             </div>
-            <x-gp247::checkbox :label="gp247_language_render('admin.active')" wire:model="form.status" value="1" :disabled="$isBase" />
+            <x-gp247::checkbox :label="gp247_language_render('admin.active')" wire:model="form.status" value="1" :disabled="$isBase" :error="$errors->first('form.status') ?: null" />
             <div class="flex items-center justify-end border-t border-gray-200 pt-4 dark:border-gray-700">
                 <x-gp247::button type="submit" wire:loading.attr="disabled">
                     <i class="fas fa-save"></i> {{ gp247_language_render($editingId ? 'admin.update' : 'admin.submit') }}

@@ -93,7 +93,7 @@ class DynamicSqlGuardTest extends TestCase
         'shop/src/Models/ShopProduct.php' => [
             '\'stock + \' . $q' => '$q = number_format($delta, 4, \'.\', \'\') — a decimal literal',
             '\'stock - \' . $q' => '$q = number_format($qtyChange, 4, \'.\', \'\') — a decimal literal',
-            '\'sold + \' . $q' => '$q = number_format($qtyChange, 4, \'.\', \'\') — a decimal literal',
+            '\'CASE WHEN sold + (\' . $q . \') < 0 THEN 0 ELSE sold + (\' . $q . \') END\'' => '$q = number_format($qtyChange, 4, \'.\', \'\') — a decimal literal',
         ],
     ];
 
