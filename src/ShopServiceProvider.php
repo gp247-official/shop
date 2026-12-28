@@ -330,6 +330,12 @@ class ShopServiceProvider extends ServiceProvider
         $append('gp247-config.front.seo_noindex_query_params', [
             'filter_sort', 'price', 'brand', 'keyword',
         ]);
+        // Tables whose form shows custom fields: offered first on the Custom field screen.
+        config(['gp247-config.admin.custom_field_types' => array_merge((array) config('gp247-config.admin.custom_field_types', []), [
+            // WHY not (new Model)->getTable(): a model booted here loses the events it registers (its new ids).
+            GP247_DB_PREFIX . 'shop_product',
+            GP247_DB_PREFIX . 'shop_customer',
+        ])]);
         // Who is told about a new order or a payment to check, and what the notice opens.
         config(['gp247-config.admin.notice_types' => array_merge((array) config('gp247-config.admin.notice_types', []), \GP247\Shop\Support\ShopNotices::types())]);
         // A payment under way can be finished while the store is in maintenance.

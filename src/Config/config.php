@@ -36,6 +36,13 @@ return [
             'GP247_PREFIX_MEMBER_CHANGE_INFO' => env('GP247_PREFIX_MEMBER_CHANGE_INFO', 'change-infomation'),
         ],
 
+        // Session keys a plugin fills with something about the signed-in customer: forgotten when they
+        // sign out while somebody else (the admin area) stays signed in on the same browser.
+        'customer_session_keys' => [],
+
+        // Addresses one customer may keep (API and checkout). A customer above it can still edit and delete.
+        'customer_address_max' => 50,
+
         // Product search drivers (ADR compat-foundation_product-search-driver-contract). A plugin adds an external
         // engine in its service provider:
         //   config(['gp247-config.shop.search_drivers' => array_merge(config('gp247-config.shop.search_drivers', []),

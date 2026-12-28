@@ -37,11 +37,13 @@
                     @endphp
                     @if ($product)
                     <div class="card p-4 w-56 shrink-0 flex flex-col">
-                        <a href="{{ gp247_route_front('cart.remove', ['id' => $item->rowId, 'instance' => 'compare']) }}"
-                            onclick="return confirm('{{ e(gp247_language_quickly('cart.confirm_remove', 'Remove this item from the cart?')) }}')"
-                            class="self-end btn-icon h-7 w-7 mb-1" aria-label="{{ gp247_language_render('action.remove') ?? 'Remove' }}">
-                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
-                        </a>
+                        <form method="POST" action="{{ gp247_route_front('cart.remove', ['id' => $item->rowId, 'instance' => 'compare']) }}"
+                            onsubmit="return confirm('{{ e(gp247_language_quickly('cart.confirm_remove', 'Remove this item from the cart?')) }}')" class="self-end mb-1">
+                            @csrf
+                            <button type="submit" class="btn-icon h-7 w-7" aria-label="{{ gp247_language_render('action.remove') ?? 'Remove' }}" data-testid="storefront-compare-remove">
+                                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                            </button>
+                        </form>
                         <a href="{{ $product->getUrl() }}" class="block relative aspect-square overflow-hidden bg-ink-50 rounded-lg mb-3">
                             <img src="{{ gp247_file($product->getImage()) }}" alt="{{ $product->name }}" class="w-full h-full object-cover">
                         </a>

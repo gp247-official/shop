@@ -71,7 +71,7 @@ class CartRemoveRedirectTest extends TestCase
     {
         $rowId = $this->rowIn($instance === 'cart' ? 'default' : $instance);
 
-        $this->get(gp247_route_front('cart.remove', ['instance' => $instance, 'id' => $rowId]))
+        $this->post(gp247_route_front('cart.remove', ['instance' => $instance, 'id' => $rowId]))
             ->assertRedirect(gp247_route_front($page));
 
         $this->assertSame(0, (new CartService())->instance($instance === 'cart' ? 'default' : $instance)->count());
@@ -82,7 +82,7 @@ class CartRemoveRedirectTest extends TestCase
     {
         $this->rowIn($instance === 'cart' ? 'default' : $instance);
 
-        $this->get(gp247_route_front('cart.clear', ['instance' => $instance]))
+        $this->post(gp247_route_front('cart.clear', ['instance' => $instance]))
             ->assertRedirect(gp247_route_front($page));
     }
 

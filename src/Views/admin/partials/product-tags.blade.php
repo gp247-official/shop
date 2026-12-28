@@ -24,6 +24,7 @@
             @endforeach
         </datalist>
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ gp247_language_render('product.tags_help') }}</p>
+        @error('form.tags')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
 
         @if (! empty($tagSuggestions))
             {{-- WHY: a datalist only autocompletes the whole field; these chips let the

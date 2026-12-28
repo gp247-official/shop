@@ -20,7 +20,8 @@ Route::group(
             ->name('customer.login');
         $router->post('/login'.$suffix, $loginController.'@login')
             ->name('customer.postLogin');
-        $router->any('/logout', $loginController.'@logout')
+        // GET stays for the links of a site's own template; it works only from this site (SameSiteRequest).
+        $router->match(['get', 'post'], '/logout', $loginController.'@logout')
             ->name('customer.logout');
     }
 );

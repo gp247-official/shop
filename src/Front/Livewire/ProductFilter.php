@@ -313,9 +313,8 @@ class ProductFilter extends BaseFrontComponent
         $cleanBrand = gp247_text_plain(data: $this->brand, stripTags: true);
         if ($cleanBrand !== '') {
             $aliases  = array_filter(explode(',', $cleanBrand), fn(string $a): bool => $a !== '');
-            $brandIds = ShopBrand::whereIn('alias', $aliases)->pluck('id')->toArray();
-            if (!empty($brandIds)) {
-                $builder->getProductToBrand($brandIds);
+            if ($aliases !== []) {
+                $builder->getProductToBrand(ShopBrand::whereIn('alias', $aliases)->pluck('id')->toArray() ?: [ShopBrand::NO_MATCH]);
             }
         }
 

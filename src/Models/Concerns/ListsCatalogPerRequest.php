@@ -3,6 +3,8 @@
 namespace GP247\Shop\Models\Concerns;
 
 use Illuminate\Database\Query\Expression;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Pagination\Paginator;
 
 /**
  * Request-scoped help for the storefront product lists of ShopProduct:
@@ -67,7 +69,15 @@ trait ListsCatalogPerRequest
             return $query->paginate($perPage);
         }
         $totals = self::scopeMemory(self::$totalsKey);
-        $data = $query->paginate($perPage, ['*'], 'page', null, $totals[$fingerprint] ?? null);
+        $total = $totals[$fingerprint] ?? null;
+        $page = Paginator::resolveCurrentPage('page');
+        if ($page > 1) {
+            $total ??= $query->toBase()->getCountForPagination();
+        }
+        // WHY: the database would read and skip the whole list to find that a page past the end is empty.
+        $data = $page > 1 && ($page - 1) * $perPage >= $total
+            ? new LengthAwarePaginator($query->getModel()->newCollection(), $total, $perPage, $page, ['path' => Paginator::resolveCurrentPath(), 'pageName' => 'page'])
+            : $query->paginate($perPage, ['*'], 'page', $page, $total);
         if (isset($totals[$fingerprint]) || count($totals) < self::$totalsPerScope) {
             $totals[$fingerprint] = $data->total();
         }

@@ -219,7 +219,7 @@ class ShopProductController extends RootFrontController
             if ($filter_brand) {
                 $arr_brand = explode(',', $filter_brand);
                 $arr_brand_id = ShopBrand::whereIn('alias', $arr_brand)->pluck('id')->toArray();
-                $dataSearch['brand'] = $arr_brand_id;
+                $dataSearch['brand'] = $arr_brand_id ?: [ShopBrand::NO_MATCH];
             }
         }
 

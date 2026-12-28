@@ -148,8 +148,41 @@ class SubscribeManager extends ResourcePanel
     protected function rules(): array
     {
         return [
-            'form.email' => ['required', 'email', 'max:150'],
+            'form.email' => ['required', 'email', 'max:150', $this->onceInStoreRule()],
         ];
+    }
+
+    /**
+     * One e-mail once per store, asked only when it is new or changed: rows doubled before this
+     * rule can still be turned off or deleted.
+     *
+     * @return \Closure Validation closure: fn(string $attribute, mixed $value, \Closure $fail): void
+     *
+     * @aidlc-story US-SADM-small-form-guards
+     */
+    private function onceInStoreRule(): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail): void {
+            $email = trim((string) $value);
+            $current = $this->editingId !== null ? $this->baseQuery()->find($this->editingId) : null;
+            if ($current !== null && strcasecmp((string) $current->email, $email) === 0) {
+                return;
+            }
+            $store = $current !== null ? $current->store_id : $this->resolveCreateStore();
+            if (AdminSubscribe::where('store_id', (string) $store)->where('email', $email)->exists()) {
+                $fail(gp247_language_quickly('admin.subscribe.email_exists', 'This store already has this e-mail in the list.'));
+            }
+        };
+    }
+
+    /**
+     * Newest first (the ids are random, so they say nothing about the order).
+     *
+     * @return array<int, string>
+     */
+    protected function defaultSort(): array
+    {
+        return ['created_at', 'desc'];
     }
 
     /**

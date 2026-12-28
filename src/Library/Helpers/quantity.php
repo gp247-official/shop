@@ -46,7 +46,7 @@ if (!function_exists('gp247_qty_rule') && !in_array('gp247_qty_rule', config('gp
     function gp247_qty_rule(string $minWhenInteger = '1', string $minWhenDecimal = '0.01'): string
     {
         return gp247_qty_decimal_enabled()
-            ? 'numeric|min:' . $minWhenDecimal
+            ? 'numeric|decimal:0,2|min:' . $minWhenDecimal
             : 'integer|min:' . $minWhenInteger;
     }
 }

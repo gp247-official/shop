@@ -268,15 +268,27 @@ class CartService
     }
 
     /**
-     * Get the number of items in the cart.
+     * Get the number of items in the cart, as the cart page shows them: a line whose product
+     * cannot be shown now (off sale, no text in this language, its store closed) stays in the cart
+     * but is not counted.
      *
      * @return int|float
+     *
+     * @aidlc-story US-LW-cart-count-matches-page
      */
     public function count()
     {
         $content = $this->getContent();
+        if ($content->isEmpty()) {
+            return 0;
+        }
+        // WHY remembered for the request: a page prints this number in several places.
+        app()->scopedIf('gp247.shop.cart_shown', static fn () => new \ArrayObject());
+        $memory = app('gp247.shop.cart_shown');
+        $key = gp247_get_locale() . '|' . $content->pluck('id')->unique()->sort()->implode(',');
+        $shown = $memory[$key] ??= \GP247\Shop\Models\ShopProduct::shown($content->pluck('id')->all())->pluck('id')->flip();
 
-        return $content->sum('qty');
+        return $content->filter(static fn ($item): bool => $shown->has($item->id))->sum('qty');
     }
 
     /**
@@ -437,18 +449,19 @@ class CartService
     public static function getListCart($instance = self::DEFAULT_INSTANCE)
     {
         $cart = (new CartService)->instance($instance);
-        $count = $cart->count();
-        $arrCart['count'] = $count;
+        $content = $cart->content();
+        $arrCart['count'] = 0;
         $arrCart['items'] = [];
-        if ($count) {
-            $content = $cart->content();
+        if ($content->isNotEmpty()) {
 
             // WHY: batch-fetch products into a keyed map instead of 1
             // ShopProduct::find() per item (N+1) — previously scaled linearly
             // with cart size.
-            $products = \GP247\Shop\Models\ShopProduct::whereIn('id', $content->pluck('id'))
+            $products = \GP247\Shop\Models\ShopProduct::shown($content->pluck('id')->all())
                 ->get()
                 ->keyBy('id');
+            // The same number as count(), from the products just read.
+            $arrCart['count'] = $content->filter(static fn ($item): bool => $products->has($item->id))->sum('qty');
 
             foreach ($content as $key => $item) {
                 $product = $products->get($item->id);

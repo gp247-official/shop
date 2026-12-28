@@ -812,8 +812,17 @@ class ShopOrder extends Model
                 return 'admin.display.data_not_found';
             }
             $old = (int) $this->status;
+            if ($old === $newStatus) {
+                return null;
+            }
+            // WHY: a status that is not in the list has no name and no filter finds the order again.
+            if (!ShopOrderStatus::where('id', $newStatus)->exists()) {
+                gp247_report('Order ' . $this->id . ' stays at status ' . $old . ': status ' . $newStatus . ' is not in the list (check the status settings of the payment plugin).');
 
-            return $old === $newStatus ? null : $this->writeStatus($old, $newStatus, $history);
+                return 'admin.order.status_unknown';
+            }
+
+            return $this->writeStatus($old, $newStatus, $history);
         });
         if ($refused !== null || $old === $newStatus) {
             return $refused;

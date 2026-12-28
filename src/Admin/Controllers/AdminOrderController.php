@@ -18,6 +18,7 @@ use GP247\Shop\Admin\Models\AdminOrder;
 use GP247\Shop\Models\ShopOrderTotal;
 use GP247\Shop\Models\ShopTax;
 use Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class AdminOrderController extends RootAdminController
@@ -136,7 +137,7 @@ class AdminOrderController extends RootAdminController
                 : 'sometimes',
             'exchange_rate'   => 'required',
             'currency'        => 'required',
-            'status'          => 'required',
+            'status'          => ['required', 'integer', Rule::in(array_map('intval', array_keys(ShopOrderStatus::getIdAll())))],
             // Money inputs are MAGNITUDES: never negative, whatever their role in the
             // formula (ADR shop-admin_money-sign-convention D1). Rejecting at the gate
             // beats normalising silently — an admin who types "-20" into Discount meant
@@ -362,7 +363,7 @@ class AdminOrderController extends RootAdminController
                     // once the discount is allocated.
                     'tax' => round($itemSubtotal * $taxRate / 100, 2),
                     'tax_rate' => $taxRate,
-                    'attribute' => $options === [] ? null : json_encode($options),
+                    'attribute' => $options === [] ? '[]' : json_encode($options),
                     'currency' => $data['currency'],
                     'exchange_rate' => $data['exchange_rate'],
                     'store_id' => $dataCreate['store_id'],

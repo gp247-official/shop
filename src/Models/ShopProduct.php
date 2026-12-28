@@ -430,6 +430,37 @@ class ShopProduct extends Model
         return $product;
     }
 
+    /**
+     * Which of these products getDetail() would find in the current language: on sale, with a text
+     * in it, and (with several stores) of an open store.
+     *
+     * @param array<int, string> $ids
+     * @return \Illuminate\Database\Eloquent\Builder<static> Columns of the product only.
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-LW-cart-count-matches-page
+     */
+    public static function shown(array $ids)
+    {
+        $product = new static;
+        $table = $product->getTable();
+        $text = (new ShopProductDescription)->getTable();
+        $query = $product->newQuery()
+            ->whereIn($table . '.id', array_values(array_unique($ids)))
+            ->where($table . '.status', 1)->where($table . '.approve', 1)
+            ->whereExists(static function ($exists) use ($text, $table): void {
+                $exists->selectRaw('1')->from($text)->whereColumn($text . '.product_id', $table . '.id')->where($text . '.lang', gp247_get_locale());
+            });
+        if (gp247_store_check_multi_partner_installed() || gp247_store_check_multi_store_installed()) {
+            $store = (new \GP247\Core\Models\AdminStore)->getTable();
+            $query->whereExists(static function ($exists) use ($store, $table): void {
+                $exists->selectRaw('1')->from($store)->whereColumn($store . '.id', $table . '.store_id')->where($store . '.status', '1');
+            });
+        }
+
+        return $query;
+    }
+
     protected static function boot()
     {
         parent::boot();

@@ -87,12 +87,15 @@ class CartItem
     /** Largest quantity of one cart line: past it an amount no longer fits the order's columns. */
     public const MAX_QUANTITY = 100000;
 
+    /** Smallest decimal quantity, and the two decimals the order's columns keep. */
+    public const MIN_DECIMAL_QUANTITY = 0.01;
+
     /**
      * Tell whether a value is an acceptable quantity for a storefront cart line.
      *
      * The single source of the cart quantity rule: numeric, strictly positive, and
      * not above MAX_QUANTITY, and a whole number unless the site enabled product_qty_decimal
-     * (ADR-016). Callers
+     * (ADR-016) - then at least MIN_DECIMAL_QUANTITY with two decimals at most. Callers
      * that need to check a quantity use this instead of restating the rule.
      *
      * @param mixed $qty Candidate quantity (client input or a stored line value).
@@ -152,15 +155,18 @@ class CartItem
      * Tell whether a numeric quantity respects the product_qty_decimal setting.
      *
      * @param int|float|string $qty A value that already passed isPositiveNumber().
-     * @return bool False for a fractional value when decimal quantities are disabled.
+     * @return bool False for a fractional value when decimal quantities are disabled, or for one
+     *         the order's columns cannot keep.
      */
     private static function hasAllowedPrecision($qty): bool
     {
         if (function_exists('gp247_qty_decimal_enabled') && !gp247_qty_decimal_enabled()) {
             return (float) $qty == floor((float) $qty);
         }
+        // WHY a tolerance: 0.1 + 0.2 is a sum of two valid quantities, but not exactly 0.3.
+        $hundredths = (float) $qty * 100;
 
-        return true;
+        return (float) $qty >= self::MIN_DECIMAL_QUANTITY && abs($hundredths - round($hundredths)) < 0.0001;
     }
 
 

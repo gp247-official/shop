@@ -11,6 +11,7 @@ use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Services\CartItem;
 use GP247\Shop\Services\CartOptions;
 use GP247\Shop\Services\CartService;
+use GP247\Shop\Services\CustomerAccountService;
 use GP247\Shop\Shipping\ShippingCheckout;
 use GP247\Shop\Shipping\ShippingProviderRegistry;
 
@@ -611,6 +612,11 @@ class CheckoutService
      */
     private function saveNewAddress($customerId, array $shippingAddress): void
     {
+        // The order is placed either way: a full address book only keeps no further address.
+        $customer = ShopCustomer::find($customerId);
+        if ($customer === null || CustomerAccountService::addressBookFull($customer)) {
+            return;
+        }
         $address = [];
         foreach (['first_name', 'last_name', 'first_name_kana', 'last_name_kana', 'postcode', 'city', 'district', 'ward',
             'address1', 'address2', 'address3', 'country', 'phone'] as $field) {
@@ -622,7 +628,7 @@ class CheckoutService
             $address['address_meta'] = $shippingAddress['address_meta'];
         }
 
-        ShopCustomer::find($customerId)->addresses()->save(new ShopCustomerAddress($address));
+        $customer->addresses()->save(new ShopCustomerAddress($address));
     }
 
     /**

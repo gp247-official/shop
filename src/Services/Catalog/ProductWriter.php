@@ -59,6 +59,13 @@ class ProductWriter extends CatalogWriter
         'product_brand' => 'brand_id', 'product_supplier' => 'supplier_id', 'product_type' => 'product_type',
     ];
 
+    /** Longest name of a product in one language. */
+    public const NAME_MAX = 200;
+
+    /** Tags one save may give a product, and characters of its content in one language. */
+    public const TAGS_MAX = 50;
+    public const CONTENT_MAX = 200000;
+
     /** Multilingual text fields; `content` keeps its HTML. */
     public const TEXT_FIELDS = ['name', 'keyword', 'description', 'content'];
 
@@ -202,11 +209,12 @@ class ProductWriter extends CatalogWriter
             'form.category' => 'required|array|min:1',
             'form.sort' => 'nullable|numeric|min:0',
             'form.minimum' => 'nullable|numeric|min:0',
-            'desc.*.name' => 'required|string|max:200',
+            'desc.*.name' => 'required|string|max:' . self::NAME_MAX,
             'desc.*.keyword' => 'nullable|string|max:200',
             'desc.*.description' => 'nullable|string|max:500',
             // WHY: content is optional for every product kind (US-SADM-product-content-optional).
-            'desc.*.content' => 'nullable|string',
+            'desc.*.content' => ['nullable', 'string', $this->contentSizeRule($id)],
+            'form.tags' => [$this->tagCountRule($id)],
         ];
 
         $configStore = $this->configStore($ctx, $options);
@@ -233,6 +241,55 @@ class ProductWriter extends CatalogWriter
         }
 
         return $rules;
+    }
+
+    /**
+     * Content far beyond any product page (a pasted file, pictures as text) is refused; what a
+     * product already holds never blocks another change.
+     *
+     * @param string|null $id Product being edited.
+     * @return \Closure Validation closure: fn(string $attribute, mixed $value, \Closure $fail): void
+     *
+     * @aidlc-story US-SADM-small-form-guards
+     */
+    private function contentSizeRule(?string $id): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail) use ($id): void {
+            if (mb_strlen((string) $value) <= self::CONTENT_MAX) {
+                return;
+            }
+            $lang = explode('.', $attribute)[1] ?? '';
+            $stored = ($id ?? '') === '' ? null : ShopProductDescription::where('product_id', $id)->where('lang', $lang)->value('content');
+            if ((string) $stored !== (string) $value) {
+                $fail(gp247_language_render('validation.max', ['attribute' => $this->label('product.content'), 'max' => number_format(self::CONTENT_MAX)]));
+            }
+        };
+    }
+
+    /**
+     * Every name of the list becomes a tag shared by all products: a paragraph pasted by mistake
+     * would create hundreds. A product that already has more keeps them.
+     *
+     * @param string|null $id Product being edited.
+     * @return \Closure Validation closure: fn(string $attribute, mixed $value, \Closure $fail): void
+     *
+     * @aidlc-story US-SADM-small-form-guards
+     */
+    private function tagCountRule(?string $id): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail) use ($id): void {
+            $aliases = array_unique(array_filter(array_map(
+                static fn (string $name): string => trim($name) === '' ? '' : ShopProductTag::normalizeAlias(trim($name)),
+                explode(',', (string) $value)
+            )));
+            if (count($aliases) <= self::TAGS_MAX) {
+                return;
+            }
+            $kept = ($id ?? '') === '' ? [] : (ShopProduct::find($id)?->tags()->pluck('alias')->all() ?? []);
+            if (array_diff($aliases, $kept) !== []) {
+                $fail(gp247_language_render('admin.product.too_many_tags', ['max' => self::TAGS_MAX]));
+            }
+        };
     }
 
     /**

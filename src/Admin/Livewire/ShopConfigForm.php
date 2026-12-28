@@ -247,7 +247,11 @@ class ShopConfigForm extends GP247AdminComponent
         $global = defined('GP247_STORE_ID_GLOBAL') ? GP247_STORE_ID_GLOBAL : 0;
         $store = $this->storeId;
 
-        $taxOptions = ShopTax::pluck('name', 'id')->map(static fn ($v): string => (string) $v)->all();
+        // The same choices as the default the shop is installed with ("auto"), then the rates.
+        $taxOptions = [
+            'auto' => (string) gp247_language_render('admin.tax.auto'),
+            'none' => (string) gp247_language_render('admin.tax.dont_use'),
+        ] + ShopTax::pluck('name', 'id')->map(static fn ($v): string => (string) $v)->all();
         $captchaMethods = function_exists('gp247_captcha_get_plugin_installed')
             ? (array) gp247_captcha_get_plugin_installed()
             : [];
@@ -548,6 +552,7 @@ class ShopConfigForm extends GP247AdminComponent
     {
         $this->authorizeAction('update');
         $this->validateShippingValues();
+        $this->validateListSizes();
 
         foreach ($this->buildTabs() as $tab) {
             foreach ($tab['fields'] as $field) {
@@ -653,6 +658,43 @@ class ShopConfigForm extends GP247AdminComponent
         }
         if ($rules !== []) {
             $this->validate($rules, [], $attributes);
+        }
+    }
+
+    /**
+     * Rows per list: a number no page can show, or a huge one, makes every list of the shop fail
+     * or crawl. Only a value changed now is checked, so an old one never blocks the rest.
+     *
+     * @return void
+     * @throws \Illuminate\Validation\ValidationException
+     *
+     * @aidlc-story US-SADM-small-form-guards
+     */
+    private function validateListSizes(): void
+    {
+        $rules = [];
+        $attributes = [];
+        foreach ($this->buildTabs() as $tab) {
+            if ($tab['id'] !== 'limit') {
+                continue;
+            }
+            foreach ($tab['fields'] as $field) {
+                if (array_key_exists($field['key'], $this->values) && $this->changed($field['key'], $field['type'])) {
+                    $rules['values.' . $field['key']] = 'required|integer|min:1|max:1000';
+                    $attributes['values.' . $field['key']] = (string) gp247_language_render($field['label']);
+                }
+            }
+        }
+        if ($rules === []) {
+            return;
+        }
+        try {
+            $this->validate($rules, [], $attributes);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            // The field may be in a tab that is not open: say it where it is always seen too.
+            $this->notify('error', $e->validator->errors()->first());
+
+            throw $e;
         }
     }
 

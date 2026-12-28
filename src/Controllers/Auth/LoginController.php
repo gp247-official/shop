@@ -3,6 +3,8 @@
 namespace GP247\Shop\Controllers\Auth;
 
 
+use GP247\Shop\Support\CustomerSession;
+use GP247\Shop\Support\SameSiteRequest;
 use GP247\Shop\Support\ShopLayoutPage;
 use GP247\Front\Controllers\RootFrontController;
 use GP247\Core\Models\AdminCountry;
@@ -197,9 +199,12 @@ class LoginController extends RootFrontController
 
     public function logout(Request $request)
     {
+        if (!SameSiteRequest::mayChange($request)) {
+            return redirect(gp247_route_front('customer.index'));
+        }
         $this->guard()->logout();
 
-        $request->session()->invalidate();
+        CustomerSession::end($request);
 
         return $this->loggedOut($request) ?: redirect(gp247_route_front('customer.login'));
     }

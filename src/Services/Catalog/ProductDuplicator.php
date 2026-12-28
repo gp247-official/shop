@@ -171,7 +171,7 @@ class ProductDuplicator extends CatalogWriter
             $rows[] = [
                 'product_id' => $copy->id,
                 'lang' => $row->lang,
-                'name' => trim(mb_substr($name, 0, max(0, 255 - mb_strlen($suffix))) . $suffix),
+                'name' => trim(mb_substr($name, 0, max(0, ProductWriter::NAME_MAX - mb_strlen($suffix))) . $suffix),
                 'keyword' => $row->keyword,
                 'description' => $row->description,
                 'content' => $row->content,

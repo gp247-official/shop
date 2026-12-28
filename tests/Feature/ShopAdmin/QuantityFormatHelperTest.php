@@ -51,8 +51,8 @@ class QuantityFormatHelperTest extends TestCase
     {
         $this->setQtyDecimalEnabled(true);
 
-        $this->assertSame('numeric|min:0.01', gp247_qty_rule());
-        $this->assertSame('numeric|min:0', gp247_qty_rule('1', '0'));
+        $this->assertSame('numeric|decimal:0,2|min:0.01', gp247_qty_rule());
+        $this->assertSame('numeric|decimal:0,2|min:0', gp247_qty_rule('1', '0'));
     }
 
     public function test_format_rounds_to_whole_number_when_decimal_disabled(): void

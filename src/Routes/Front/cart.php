@@ -38,12 +38,13 @@ Route::group(
         $router->post('/update_to_cart', $cartController.'@updateToCart')
             ->name('cart.update');
 
+        // GET stays for the links of a site's own template; it works only from this site (SameSiteRequest).
         //Remove item from cart
-        $router->get('/{instance}/remove/{id}', $cartController.'@removeItemProcessFront')
+        $router->match(['get', 'post'], '/{instance}/remove/{id}', $cartController.'@removeItemProcessFront')
             ->name('cart.remove');
 
         //Clear cart
-        $router->get('/clear_cart/{instance}', $cartController.'@clearCartProcessFront')
+        $router->match(['get', 'post'], '/clear_cart/{instance}', $cartController.'@clearCartProcessFront')
             ->name('cart.clear');
     }
 );

@@ -39,11 +39,13 @@
                     <a href="{{ $product->getUrl() }}" class="block relative aspect-square overflow-hidden bg-ink-50">
                         <img src="{{ gp247_file($product->getImage()) }}" alt="{{ $product->name }}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">
                     </a>
-                    <a href="{{ gp247_route_front('cart.remove', ['id' => $item->rowId, 'instance' => 'wishlist']) }}"
-                        onclick="return confirm('{{ e(gp247_language_quickly('cart.confirm_remove', 'Remove this item from the cart?')) }}')"
-                        class="absolute top-2 end-2 btn-icon bg-white h-8 w-8 shadow-soft" aria-label="{{ gp247_language_render('action.remove') ?? 'Remove' }}">
-                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
-                    </a>
+                    <form method="POST" action="{{ gp247_route_front('cart.remove', ['id' => $item->rowId, 'instance' => 'wishlist']) }}"
+                        onsubmit="return confirm('{{ e(gp247_language_quickly('cart.confirm_remove', 'Remove this item from the cart?')) }}')" class="absolute top-2 end-2">
+                        @csrf
+                        <button type="submit" class="btn-icon bg-white h-8 w-8 shadow-soft" aria-label="{{ gp247_language_render('action.remove') ?? 'Remove' }}" data-testid="storefront-wishlist-remove">
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                        </button>
+                    </form>
 
                     <div class="p-3">
                         <a href="{{ $product->getUrl() }}" class="text-sm font-medium text-ink-800 clamp-2 hover:text-brand-600">{{ $product->name }}</a>

@@ -20,7 +20,7 @@ use GP247\Shop\Tests\TestCase;
  * (SEO phase 1).
  *
  * @aidlc-unit seo
- * @aidlc-story US-SEO-content-index-control, US-SEO-004
+ * @aidlc-story US-SEO-content-index-control, US-SEO-004, US-SEO-sitemap-approved-products
  * @aidlc-adr ADR-seo-content-meta-table, ADR-seo-indexing-signals
  */
 class SeoContentIndexControlTest extends TestCase
@@ -138,6 +138,17 @@ class SeoContentIndexControlTest extends TestCase
         $response->assertDontSee($hidden->alias, escape: false);
         $response->assertDontSee($hiddenCategory->alias, escape: false);
         $response->assertDontSee($hiddenPage->alias, escape: false);
+    }
+
+    public function test_a_product_waiting_for_approval_is_left_out_of_the_sitemap_until_it_is_approved(): void
+    {
+        $product = $this->makeProduct('ZZ Sitemap Waiting', ['approve' => 0]);
+        SeoController::bumpCacheVersion(config('app.storeId'));
+        $this->get('/sitemap.xml')->assertDontSee($product->alias, escape: false);
+
+        $product->update(['approve' => 1]);
+        SeoController::bumpCacheVersion(config('app.storeId'));
+        $this->get('/sitemap.xml')->assertSee($product->alias, escape: false);
     }
 
     private function makeCategory(string $name): ShopCategory

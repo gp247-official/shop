@@ -11,6 +11,9 @@ class ShopBrand extends Model
     use \GP247\Core\Models\ModelTrait;
     use \GP247\Core\Models\UuidTrait;
 
+    /** Brand id no product has: filtering by a brand that does not exist lists nothing, not everything. */
+    public const NO_MATCH = 'no-such-brand';
+
     public $table = GP247_DB_PREFIX.'shop_brand';
     protected $guarded = [];
     private static $getList = null;
@@ -64,7 +67,7 @@ class ShopBrand extends Model
             (new \GP247\Core\Models\AdminCustomFieldDetail)
             ->join(GP247_DB_PREFIX.'admin_custom_field', GP247_DB_PREFIX.'admin_custom_field.id', GP247_DB_PREFIX.'admin_custom_field_detail.custom_field_id')
             ->where(GP247_DB_PREFIX.'admin_custom_field_detail.rel_id', $brand->id)
-            ->where(GP247_DB_PREFIX.'admin_custom_field.type', 'shop_brand')
+            ->where(GP247_DB_PREFIX.'admin_custom_field.type', $brand->getTable())
             ->delete();
         });
 

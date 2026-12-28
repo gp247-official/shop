@@ -498,6 +498,8 @@ class DataShopLanguageSeeder extends Seeder
                 ['code' => 'admin.order.delete_blocked_has_shipped','text' => 'Cannot delete: this order has already shipped. Deleting it would credit the goods back to stock while they sit with the customer. Change the order status (e.g. "Canceled") instead.','position' => 'admin.order','location' => 'en'],
                 // Refused re-open: the goods went back to stock when the order was
                 // cancelled and are no longer there to take out again.
+                ['code' => 'admin.order.status_unknown','text' => 'Trạng thái này không còn trong danh sách. Hãy tải lại trang rồi chọn trạng thái khác.','position' => 'admin.order','location' => 'vi'],
+                ['code' => 'admin.order.status_unknown','text' => 'This status is no longer in the list. Reload the page and choose another one.','position' => 'admin.order','location' => 'en'],
                 ['code' => 'admin.order.reopen_blocked_stock','text' => 'Không thể mở lại đơn: hàng đã trả về kho khi hủy, nay tồn kho không đủ để trừ lại. Hãy nhập thêm hàng, hoặc bật "Cho phép mua khi hết hàng".','position' => 'admin.order','location' => 'vi'],
                 ['code' => 'admin.order.reopen_blocked_stock','text' => 'Cannot re-open this order: its goods were returned to stock when it was cancelled, and there is no longer enough stock to take back. Restock the products, or enable "Allow buying out of stock".','position' => 'admin.order','location' => 'en'],
                 // Blocked order delete: say why, and say what to do instead — an admin
@@ -1166,6 +1168,12 @@ class DataShopLanguageSeeder extends Seeder
                 ['code' => 'customer.order_history','text' => 'Lịch sử mua hàng','position' => 'customer','location' => 'vi'],
                 ['code' => 'customer.order_detail','text' => 'Order detail','position' => 'customer','location' => 'en'],
                 ['code' => 'customer.order_detail','text' => 'Chi tiết đơn hàng','position' => 'customer','location' => 'vi'],
+                ['code' => 'customer.address_limit','text' => 'You can keep up to :max addresses. Delete one you no longer use first.','position' => 'customer','location' => 'en'],
+                ['code' => 'customer.address_limit','text' => 'Bạn chỉ lưu được tối đa :max địa chỉ. Hãy xoá bớt địa chỉ không dùng nữa.','position' => 'customer','location' => 'vi'],
+                ['code' => 'admin.subscribe.email_exists','text' => 'This store already has this e-mail in the list.','position' => 'admin.subscribe','location' => 'en'],
+                ['code' => 'admin.subscribe.email_exists','text' => 'Cửa hàng này đã có email này trong danh sách.','position' => 'admin.subscribe','location' => 'vi'],
+                ['code' => 'admin.product.too_many_tags','text' => 'A product can have up to :max tags. Check that the text pasted here is a list of tags.','position' => 'admin.product','location' => 'en'],
+                ['code' => 'admin.product.too_many_tags','text' => 'Mỗi sản phẩm tối đa :max tag. Hãy kiểm tra nội dung vừa dán có phải danh sách tag không.','position' => 'admin.product','location' => 'vi'],
                 ['code' => 'customer.address_list','text' => 'Address list','position' => 'customer','location' => 'en'],
                 ['code' => 'customer.address_list','text' => 'Danh sách địa chỉ','position' => 'customer','location' => 'vi'],
                 ['code' => 'customer.address_detail','text' => 'Address detail','position' => 'customer','location' => 'en'],

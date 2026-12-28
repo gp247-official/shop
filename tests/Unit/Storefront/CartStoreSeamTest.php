@@ -37,7 +37,7 @@ class CartStoreSeamTest extends TestCase
 
         $this->assertFalse(session()->has('cart.wishlist'));
         $this->assertSame(3, (int) $store->get('cart.wishlist')->get($item->rowId)->qty);
-        $this->assertSame(3, (int) $cart->count(), 'count() is the total quantity, read from the given store');
+        $this->assertSame(3, (int) $cart->search(static fn (): bool => true)->sum('qty'), 'the cart is read from the given store');
         $cart->remove($item->rowId);
         $this->assertSame(0, $cart->count());
     }

@@ -2,6 +2,7 @@
 namespace GP247\Shop\Controllers;
 
 
+use GP247\Shop\Support\SameSiteRequest;
 use GP247\Shop\Support\ShopLayoutPage;
 use GP247\Front\Controllers\RootFrontController;
 use GP247\Shop\Models\ShopAttributeGroup;
@@ -149,7 +150,7 @@ class ShopCartController extends RootFrontController
                 // rule (ADR-016) via CartItem::setQuantity() — surface it as a
                 // friendly redirect instead of a 500.
                 return redirect(gp247_route_front('cart'))
-                    ->with(['error' => gp247_language_render($qtyUpdate > CartItem::MAX_QUANTITY ? 'cart.have_error' : 'cart.qty_must_be_whole_number')]);
+                    ->with(['error' => gp247_language_render($this->quantityErrorKey($qtyUpdate))]);
             }
 
             // WHY: the minimum applies per product, so lines of the same product
@@ -800,7 +801,7 @@ class ShopCartController extends RootFrontController
                 // friendly JSON error instead of a 500.
                 return response()->json([
                     'error' => 1,
-                    'msg' => gp247_language_render((float) $new_qty > CartItem::MAX_QUANTITY ? 'cart.have_error' : 'cart.qty_must_be_whole_number'),
+                    'msg' => gp247_language_render($this->quantityErrorKey((float) $new_qty)),
                 ]);
             }
             return response()->json(
@@ -809,6 +810,15 @@ class ShopCartController extends RootFrontController
                 ]
             );
         }
+    }
+
+    /**
+     * @param float $qty A quantity the cart refused.
+     * @return string Language key saying why.
+     */
+    private function quantityErrorKey(float $qty): string
+    {
+        return $qty > CartItem::MAX_QUANTITY || gp247_qty_decimal_enabled() ? 'cart.have_error' : 'cart.qty_must_be_whole_number';
     }
 
     /**
@@ -918,7 +928,9 @@ class ShopCartController extends RootFrontController
      */
     private function _clearCart($instance = 'cart')
     {
-        (new Cart)->instance($instance)->destroy();
+        if (SameSiteRequest::mayChange(request())) {
+            (new Cart)->instance($instance)->destroy();
+        }
         return redirect($this->listPageUrl($instance));
     }
 
@@ -970,7 +982,7 @@ class ShopCartController extends RootFrontController
      */
     private function _removeItem($instance = 'cart', $id = null)
     {
-        if ($id === null) {
+        if ($id === null || !SameSiteRequest::mayChange(request())) {
             return redirect($this->listPageUrl($instance));
         }
         if (array_key_exists($id, (new Cart)->instance($instance)->content()->toArray())) {

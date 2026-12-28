@@ -51,6 +51,11 @@ class CustomerAccountService
         // WHY: the mapping's password rule is nullable (an admin may create a customer without
         // one); a customer signing themselves up must choose one, on the web form and the API alike.
         $mapping['validate']['password'] = $this->newPasswordRule();
+        // WHY: without an e-mail nobody could sign in again; only an administrator creates such a customer.
+        if (is_string($mapping['validate']['email'] ?? null)) {
+            $mapping['validate']['email'] = 'required|' . preg_replace('/^(?:(?:nullable|sometimes|required)\|)+/', '', $mapping['validate']['email'] . '|');
+            $mapping['validate']['email'] = rtrim($mapping['validate']['email'], '|');
+        }
         [$data, $rules] = $this->withCaptcha($data, $mapping['validate'], 'register');
 
         // WHY last: "already taken" tells that an address has an account, so it is only said once
@@ -207,12 +212,34 @@ class CustomerAccountService
      */
     public function addAddress(ShopCustomer $customer, array $data): ShopCustomerAddress
     {
+        if (self::addressBookFull($customer)) {
+            throw ValidationException::withMessages(['address' => gp247_language_render('customer.address_limit', ['max' => self::addressMax()])]);
+        }
         $address = $customer->addresses()->save(
             new ShopCustomerAddress(gp247_text_plain(gp247_customer_address_mapping($data)['dataAddress']))
         );
         $this->applyDefault($customer, $address, $data);
 
         return $address;
+    }
+
+    /**
+     * @return int Addresses one customer may keep.
+     */
+    public static function addressMax(): int
+    {
+        return max(1, (int) config('gp247-config.shop.customer_address_max', 50));
+    }
+
+    /**
+     * @param ShopCustomer $customer
+     * @return bool Whether no further address may be added.
+     *
+     * @aidlc-story US-CMP-customer-self-service-limits
+     */
+    public static function addressBookFull(ShopCustomer $customer): bool
+    {
+        return $customer->addresses()->count() >= self::addressMax();
     }
 
     /**

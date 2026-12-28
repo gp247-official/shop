@@ -193,7 +193,7 @@ class CustomerAccountProtectionTest extends TestCase
         $this->actingAs($verified, 'customer');
         $this->get(gp247_route_front('customer.verify'))->assertRedirect(gp247_route_front('customer.index'));
 
-        $this->get(gp247_route_front('customer.logout'));
+        $this->post(gp247_route_front('customer.logout'));
         $this->assertFalse(Auth::guard('customer')->check());
 
         $new = $this->makeCustomer();
