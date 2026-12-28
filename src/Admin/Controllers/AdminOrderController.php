@@ -18,6 +18,7 @@ use GP247\Shop\Admin\Models\AdminOrder;
 use GP247\Shop\Models\ShopOrderTotal;
 use GP247\Shop\Models\ShopTax;
 use Validator;
+use Illuminate\Validation\ValidationException;
 
 class AdminOrderController extends RootAdminController
 {
@@ -375,10 +376,16 @@ class AdminOrderController extends RootAdminController
             // (ADR shop-admin_money-sign-convention D1). The form also validates
             // `min:0`, so this is the second line of defence, not the first.
             $shipping = max(0, (float)($data['shipping'] ?? 0));
-            // Capped at the PRE-TAX subtotal: a discount bigger than the goods produced
-            // an order with a negative total, which no screen downstream is prepared for
-            // (F17, ADR shop-admin_order-discount-pre-tax D1).
-            $discount = min(max(0, (float)($data['discount'] ?? 0)), $subtotal);
+            // At most the PRE-TAX subtotal: a discount bigger than the goods produced an order with
+            // a negative total (F17, ADR shop-admin_order-discount-pre-tax D1). Refused, not capped:
+            // the admin would not know the order holds another number than the one typed.
+            $discount = max(0, (float)($data['discount'] ?? 0));
+            if (round($discount - $subtotal, 2) > 0) {
+                throw ValidationException::withMessages(['discount' => gp247_language_render('order.discount_over_goods', [
+                    'max' => gp247_currency_render_symbol((float) $subtotal, (string) $data['currency']),
+                ])]);
+            }
+            $discount = min($discount, $subtotal);
             $received = max(0, (float)($data['received'] ?? 0));
             // WHY a variable for a value the form cannot set: the component still
             // enters the total through signOf() below, so a future other_fee field
@@ -459,6 +466,10 @@ class AdminOrderController extends RootAdminController
             ]);
 
             \DB::connection(GP247_DB_CONNECTION)->commit();
+        } catch (ValidationException $e) {
+            \DB::connection(GP247_DB_CONNECTION)->rollBack();
+
+            return redirect()->back()->withInput()->withErrors($e->errors())->with('error', $e->getMessage());
         } catch (\Throwable $e) {
             \DB::connection(GP247_DB_CONNECTION)->rollBack();
 

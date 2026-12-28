@@ -53,4 +53,12 @@ class ShippingStatusManager extends AbstractStatusManager
     {
         return 'admin_shipping_status.index';
     }
+
+    /**
+     * @return string|null
+     */
+    protected function orderColumn(): ?string
+    {
+        return 'shipping_status';
+    }
 }

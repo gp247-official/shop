@@ -2,8 +2,10 @@
 
 namespace GP247\Shop\Admin\Livewire;
 
+use GP247\Core\AdminShell\Domain\ProtectedRecordException;
 use GP247\Core\AdminShell\Infrastructure\ResourcePanel;
 use GP247\Core\AdminShell\Infrastructure\HasValidationLabels;
+use GP247\Shop\Models\ShopOrder;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -150,12 +152,28 @@ abstract class AbstractStatusManager extends ResourcePanel
     protected function deleteModel($id): void
     {
         if (array_key_exists((string) $id, $this->normalisedProtectedMap())) {
-            $this->notify('warning', gp247_language_render('admin.shop_status.protected'));
-
-            return;
+            throw ProtectedRecordException::because('admin.shop_status.protected');
+        }
+        // Orders keep only the id: without its row they would show no status at all.
+        $column = $this->orderColumn();
+        $orders = $column !== null ? ShopOrder::where($column, $id)->count() : 0;
+        if ($orders > 0) {
+            throw ProtectedRecordException::because('admin.shop_status.in_use', ['count' => $orders]);
         }
 
         $this->baseQuery()->find($id)?->delete();
+    }
+
+    /**
+     * Column of the order table that holds this kind of status; null when orders do not.
+     *
+     * @return string|null
+     *
+     * @aidlc-story US-SADM-status-discount-guard
+     */
+    protected function orderColumn(): ?string
+    {
+        return null;
     }
 
     /**

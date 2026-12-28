@@ -64,4 +64,12 @@ class OrderStatusManager extends AbstractStatusManager
     {
         return 'admin_order_status.index';
     }
+
+    /**
+     * @return string|null
+     */
+    protected function orderColumn(): ?string
+    {
+        return 'status';
+    }
 }

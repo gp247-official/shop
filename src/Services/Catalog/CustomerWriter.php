@@ -125,7 +125,9 @@ class CustomerWriter extends CatalogWriter
 
         if ($current !== null) {
             foreach (self::FIELDS as $field) {
-                if (!array_key_exists($field, $data)) {
+                // An empty cell of an import file says "not known", not "delete what the shop has".
+                $unknown = $ctx->actor === WriteContext::ACTOR_IMPORT && (string) ($data[$field] ?? '') === '';
+                if ($unknown || !array_key_exists($field, $data)) {
                     $data[$field] = (string) ($current->{$field} ?? '');
                 }
             }

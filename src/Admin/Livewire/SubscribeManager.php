@@ -148,7 +148,7 @@ class SubscribeManager extends ResourcePanel
     protected function rules(): array
     {
         return [
-            'form.email' => ['required', 'email', 'max:255'],
+            'form.email' => ['required', 'email', 'max:150'],
         ];
     }
 

@@ -960,6 +960,14 @@ class OrderManager extends ResourcePanel
         }
 
         $order = $this->currentOrder();
+        // WHY refuse: the total used to be capped silently while the history kept the typed number.
+        if ((string) $row->code === 'discount' && $order !== null && round($new - (float) $order->subtotal, 2) > 0) {
+            $this->notify('error', gp247_language_render('order.discount_over_goods', [
+                'max' => gp247_currency_render_symbol((float) $order->subtotal, (string) $order->currency),
+            ]));
+
+            return;
+        }
         $saved = $this->writeOrder(function () use ($row, $order, $old, $new): bool {
             AdminOrder::updateRowOrderTotal([
                 'id' => $row->id,

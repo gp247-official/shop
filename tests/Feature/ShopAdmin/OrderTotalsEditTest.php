@@ -243,4 +243,20 @@ class OrderTotalsEditTest extends TestCase
         $this->assertDenied(fn () => $component->call('updateTotalRow', (string) $rows['shipping']->id, 10));
         $this->assertEqualsWithDelta(0, (float) ShopOrderTotal::find($rows['shipping']->id)->value, 0.01);
     }
+
+    /** @aidlc-story US-SADM-status-discount-guard */
+    public function test_a_discount_larger_than_the_goods_is_refused_and_nothing_changes(): void
+    {
+        $this->asUser(slugs: ['admin_order']);
+        [$order, $rows] = $this->makeOrderWithTotals();
+
+        Livewire::test(OrderManager::class, ['id' => (string) $order->id])
+            ->call('updateTotalRow', $rows['discount']->id, 100.01);
+        $this->assertEqualsWithDelta(0, (float) $rows['discount']->fresh()->value, 0.001);
+        $this->assertSame(0, ShopOrderHistory::where('order_id', $order->id)->where('content', 'like', '%100.01%')->count());
+
+        Livewire::test(OrderManager::class, ['id' => (string) $order->id])
+            ->call('updateTotalRow', $rows['discount']->id, 100);
+        $this->assertEqualsWithDelta(100, (float) $rows['discount']->fresh()->value, 0.001);
+    }
 }

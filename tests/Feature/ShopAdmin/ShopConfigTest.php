@@ -271,4 +271,34 @@ class ShopConfigTest extends TestCase
             ->value('value');
         $this->assertSame('5', (string) $stored);
     }
+
+    /** @aidlc-story US-SADM-shop-config-changed-only */
+    public function test_saving_writes_only_what_was_changed(): void
+    {
+        $this->asUser(slugs: ['admin_shop_config']);
+        $this->makeDisplayConfig('zz_test_per_page', '5');
+        $this->makeDisplayConfig('zz_test_other', '7');
+
+        $form = Livewire::test(ShopConfigForm::class)->set('values.zz_test_per_page', 9);
+        AdminConfig::where('key', 'zz_test_other')->update(['value' => '8']);
+        $rows = AdminConfig::count();
+        $form->call('save')->assertHasNoErrors();
+
+        $this->assertSame('9', (string) AdminConfig::where('key', 'zz_test_per_page')->value('value'));
+        $this->assertSame('8', (string) AdminConfig::where('key', 'zz_test_other')->value('value'), 'changed by somebody else meanwhile');
+        $this->assertSame($rows, AdminConfig::count(), 'no copy of the shared configuration');
+        $form->assertSet('values.zz_test_other', '8');
+
+        $form->set('values.zz_test_per_page', 5)->call('save');
+        $this->assertSame('5', (string) AdminConfig::where('key', 'zz_test_per_page')->value('value'));
+    }
+
+    /** @aidlc-story US-SADM-shop-config-changed-only */
+    public function test_the_loaded_values_cannot_be_changed_from_the_browser(): void
+    {
+        $this->asUser(slugs: ['admin_shop_config']);
+
+        $this->expectException(\Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException::class);
+        Livewire::test(ShopConfigForm::class)->set('original', []);
+    }
 }

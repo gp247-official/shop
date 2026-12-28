@@ -51,13 +51,21 @@
                     wire:model="form.last_name" :error="$errors->first('form.last_name')" />
             @endif
 
+            @if (gp247_config_admin('customer_name_kana'))
+                @php($kanaMark = gp247_config_admin('customer_name_kana_required') ? ' *' : '')
+                <x-gp247::input :label="gp247_language_render('customer.first_name_kana') . $kanaMark" name="first_name_kana"
+                    wire:model="form.first_name_kana" :error="$errors->first('form.first_name_kana')" />
+                <x-gp247::input :label="gp247_language_render('customer.last_name_kana') . $kanaMark" name="last_name_kana"
+                    wire:model="form.last_name_kana" :error="$errors->first('form.last_name_kana')" />
+            @endif
+
             <x-gp247::input type="password" :label="gp247_language_render('customer.password') . ($editingId ? ' (' . gp247_language_render('admin.leave_blank_keep') . ')' : '')"
                 name="password" wire:model="form.password" :error="$errors->first('form.password')" />
             <x-gp247::input type="password" :label="gp247_language_render('customer.confirm_password')"
                 name="password_confirmation" wire:model="form.password_confirmation" />
 
             @if (gp247_config_admin('customer_phone'))
-                <x-gp247::input :label="gp247_language_render('customer.phone')" name="phone"
+                <x-gp247::input :label="gp247_language_render('customer.phone') . (gp247_config_admin('customer_phone_required') ? ' *' : '')" name="phone"
                     wire:model="form.phone" :error="$errors->first('form.phone')" />
             @endif
 
@@ -91,6 +99,24 @@
             @if (gp247_config_admin('customer_birthday'))
                 <x-gp247::input type="date" :label="gp247_language_render('customer.birthday')" name="birthday"
                     wire:model="form.birthday" :error="$errors->first('form.birthday')" />
+            @endif
+
+            @if (gp247_config_admin('customer_sex'))
+                <div class="space-y-1">
+                    <label for="customer-sex" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ gp247_language_render('customer.sex') }}{{ gp247_config_admin('customer_sex_required') ? ' *' : '' }}</label>
+                    <select id="customer-sex" wire:model="form.sex" class="{{ $inputCls }}" data-testid="admin-customer-sex">
+                        <option value=""></option>
+                        <option value="1">{{ gp247_language_render('customer.sex_men') }}</option>
+                        <option value="0">{{ gp247_language_render('customer.sex_women') }}</option>
+                    </select>
+                    @error('form.sex')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
+                </div>
+            @endif
+
+            @if (gp247_config_admin('customer_group'))
+                {{-- A plain number: the shop keeps no list of group names --}}
+                <x-gp247::input type="number" min="1" max="10" :label="gp247_language_render('customer.group') . (gp247_config_admin('customer_group_required') ? ' *' : '')" name="group"
+                    wire:model="form.group" :error="$errors->first('form.group')" data-testid="admin-customer-group" />
             @endif
 
             {{-- Custom fields (admin-defined) --}}

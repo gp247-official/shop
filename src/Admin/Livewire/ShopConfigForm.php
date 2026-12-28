@@ -42,6 +42,10 @@ class ShopConfigForm extends GP247AdminComponent
     /** @var array<string, mixed> Config key => current value (bound via wire:model). */
     public array $values = [];
 
+    /** @var array<string, mixed> Values as they were loaded; only those that differ are saved. */
+    #[Locked]
+    public array $original = [];
+
     /** @var string Active admin store id (store-scoped configs target this); never taken from the browser. */
     #[Locked]
     public string $storeId = '';
@@ -73,6 +77,16 @@ class ShopConfigForm extends GP247AdminComponent
 
         $this->storeId = (string) session('adminStoreId', defined('GP247_STORE_ID_ROOT') ? GP247_STORE_ID_ROOT : 1);
 
+        $this->loadValues();
+    }
+
+    /**
+     * Read the values in effect, and remember them: save() writes only what was changed.
+     *
+     * @return void
+     */
+    private function loadValues(): void
+    {
         foreach ($this->buildTabs() as $tab) {
             foreach ($tab['fields'] as $field) {
                 if ($field['type'] === 'checkbox') {
@@ -86,6 +100,40 @@ class ShopConfigForm extends GP247AdminComponent
                 }
             }
         }
+        $this->original = $this->values;
+    }
+
+    /**
+     * Whether the admin changed a value since the form was loaded. WHY: writing every field gave a
+     * store its own copy of the whole configuration, so changes of the shared one no longer reached
+     * it — and put back values somebody else had changed meanwhile.
+     *
+     * @param string $key
+     * @param string $type Field type.
+     * @return bool
+     *
+     * @aidlc-story US-SADM-shop-config-changed-only
+     */
+    private function changed(string $key, string $type): bool
+    {
+        if (!array_key_exists($key, $this->original)) {
+            return true;
+        }
+        $plain = static function ($value) use ($type): string {
+            if ($type === 'checkbox') {
+                return empty($value) ? '0' : '1';
+            }
+            if ($type === 'checklist') {
+                $list = array_map('strval', array_filter((array) $value, static fn ($v): bool => $v !== '' && $v !== null));
+                sort($list);
+
+                return (string) json_encode($list);
+            }
+
+            return (string) $value;
+        };
+
+        return $plain($this->values[$key]) !== $plain($this->original[$key]);
     }
 
     /**
@@ -507,7 +555,7 @@ class ShopConfigForm extends GP247AdminComponent
                     continue;
                 }
                 $key = $field['key'];
-                if (!array_key_exists($key, $this->values)) {
+                if (!array_key_exists($key, $this->values) || !$this->changed($key, $field['type'])) {
                     continue;
                 }
 
@@ -530,6 +578,8 @@ class ShopConfigForm extends GP247AdminComponent
             }
         }
 
+        AdminConfig::forgetMemo();
+        $this->loadValues();
         $this->notify('success', gp247_language_render('admin.msg_change_success'));
     }
 

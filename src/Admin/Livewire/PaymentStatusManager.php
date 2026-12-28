@@ -65,4 +65,12 @@ class PaymentStatusManager extends AbstractStatusManager
     {
         return 'admin_payment_status.index';
     }
+
+    /**
+     * @return string|null
+     */
+    protected function orderColumn(): ?string
+    {
+        return 'payment_status';
+    }
 }

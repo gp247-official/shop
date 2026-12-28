@@ -2158,8 +2158,8 @@ class DataShopLanguageSeeder extends Seeder
                 ['code' => 'admin.order.search','text' => 'Tìm đơn hàng','position' => 'admin.order','location' => 'vi'],
                 ['code' => 'admin.order.search','text' => 'Search order','position' => 'admin.order','location' => 'en'],
     
-                ['code' => 'admin.notice.gp247_new_order_success','text' => 'New order success','position' => 'admin.notice','location' => 'en'],
-                ['code' => 'admin.notice.gp247_new_order_success','text' => 'Một đơn hàng đã hoàn thành','position' => 'admin.notice','location' => 'vi'],
+                ['code' => 'admin.notice.gp247_new_order_success','text' => 'New order :name','position' => 'admin.notice','location' => 'en'],
+                ['code' => 'admin.notice.gp247_new_order_success','text' => 'Có đơn hàng mới :name','position' => 'admin.notice','location' => 'vi'],
 
             ]
         );
@@ -2206,6 +2206,10 @@ class DataShopLanguageSeeder extends Seeder
             ['code' => 'admin.product_attribute_group.add_new', 'text' => 'Thêm nhóm thuộc tính', 'position' => 'admin.product_attribute_group', 'location' => 'vi'],
 
             // Shop status
+            ['code' => 'admin.shop_status.in_use', 'text' => ':count order(s) still use this status. Move them to another status first.', 'position' => 'admin.shop_status', 'location' => 'en'],
+            ['code' => 'admin.shop_status.in_use', 'text' => 'Còn :count đơn đang dùng trạng thái này. Hãy chuyển các đơn đó sang trạng thái khác trước.', 'position' => 'admin.shop_status', 'location' => 'vi'],
+            ['code' => 'order.discount_over_goods', 'text' => 'The discount cannot be more than the goods (:max).', 'position' => 'order', 'location' => 'en'],
+            ['code' => 'order.discount_over_goods', 'text' => 'Giảm giá không được lớn hơn tiền hàng (:max).', 'position' => 'order', 'location' => 'vi'],
             ['code' => 'admin.shop_status.protected', 'text' => 'This is a built-in status and cannot be deleted.', 'position' => 'admin.shop_status', 'location' => 'en'],
             ['code' => 'admin.shop_status.protected', 'text' => 'Đây là trạng thái mặc định, không thể xóa.',       'position' => 'admin.shop_status', 'location' => 'vi'],
 

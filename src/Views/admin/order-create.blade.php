@@ -423,6 +423,7 @@
                                    @input="recalc"
                                    class="flex-1 rounded-md border border-gray-300 px-2 py-1 text-sm dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100">
                         </div>
+                        @error('discount')<p class="text-sm text-red-600" data-testid="order-create-discount-error">{{ $message }}</p>@enderror
                         <div class="flex items-center justify-between border-t border-gray-200 pt-3 text-sm dark:border-gray-600">
                             <span class="font-semibold text-gray-700 dark:text-gray-200">{{ gp247_language_render('order.totals.total') }}</span>
                             <span class="font-bold text-blue-600 dark:text-blue-400" x-text="fmt(total)"></span>

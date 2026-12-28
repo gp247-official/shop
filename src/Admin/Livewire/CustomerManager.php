@@ -5,6 +5,7 @@ namespace GP247\Shop\Admin\Livewire;
 use GP247\Core\AdminShell\Infrastructure\HasCustomFields;
 use GP247\Core\AdminShell\Infrastructure\ResourcePanel;
 use GP247\Core\Models\AdminCountry;
+use GP247\Core\Models\AdminStore;
 use GP247\Shop\Admin\Models\AdminCustomer;
 use GP247\Shop\Models\ShopCustomer;
 use GP247\Shop\Models\ShopCustomerAddress;
@@ -265,6 +266,7 @@ class CustomerManager extends ResourcePanel
         $this->authorizeAction($this->editingId !== null ? 'update' : 'store');
 
         $editing = $this->editingId !== null && $this->editingId !== '';
+        $this->checkScreenRules($editing);
         // Store is immutable on edit (ADR 1-1): the customer's own store, read from the DB.
         $store = $editing ? (string) ShopCustomer::whereKey($this->editingId)->value('store_id') : (string) $this->resolveCreateStore();
         $admin = function_exists('admin') ? admin()->user() : null;
@@ -297,6 +299,31 @@ class CustomerManager extends ResourcePanel
 
         session()->flash('gp247_admin_success', gp247_language_render('admin.save_success'));
         $this->redirect(route($this->baseRoute()), navigate: true);
+    }
+
+    /**
+     * What only this screen knows: on a multi-store site the root admin says whose customer this
+     * is (it cannot be changed later), and a new password is typed twice.
+     *
+     * @param bool $editing
+     * @return void
+     * @throws ValidationException
+     *
+     * @aidlc-story US-SADM-customer-form-faithful
+     */
+    private function checkScreenRules(bool $editing): void
+    {
+        $errors = [];
+        if (!$editing && $this->storeScopeActive() && $this->isRootScope()
+            && !AdminStore::whereKey((string) $this->formStoreId)->exists()) {
+            $errors['formStoreId'] = gp247_language_render('admin.store.select_store_required');
+        }
+        if ((string) ($this->form['password'] ?? '') !== (string) ($this->form['password_confirmation'] ?? '')) {
+            $errors['form.password'] = gp247_language_render('validation.confirmed', ['attribute' => gp247_language_render('customer.password')]);
+        }
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     /**

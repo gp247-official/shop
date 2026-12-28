@@ -214,4 +214,16 @@ class OrderCreateLinesTest extends TestCase
         $this->resetTaxMemo();
         parent::tearDown();
     }
+
+    /** @aidlc-story US-SADM-status-discount-guard */
+    public function test_a_discount_larger_than_the_goods_creates_no_order(): void
+    {
+        $product = $this->makeProduct();
+
+        $this->submit([$this->line($product)], ['discount' => 150])->assertSessionHasErrors('discount');
+        $this->assertNull($this->created());
+
+        $this->submit([$this->line($product)], ['discount' => 100])->assertSessionHasNoErrors();
+        $this->assertEqualsWithDelta(0, (float) $this->created()->total, 0.001);
+    }
 }

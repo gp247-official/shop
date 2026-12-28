@@ -108,11 +108,7 @@
         @if (gp247_config('customer_group'))
             <div>
                 <label class="label">{{ gp247_language_render('customer.group') }}</label>
-                <select class="input @error('group') input-error @enderror" name="group">
-                    @foreach (\GP247\Shop\Models\ShopCustomerGroup::pluck('name', 'id') as $k => $v)
-                        <option value="{{ $k }}" {{ old('group') == $k ? 'selected' : '' }}>{{ $v }}</option>
-                    @endforeach
-                </select>
+                <input type="number" min="1" max="10" class="input @error('group') input-error @enderror" name="group" value="{{ old('group') }}">
                 @error('group')<p class="text-xs text-red-600 mt-1">{{ $message }}</p>@enderror
             </div>
         @endif

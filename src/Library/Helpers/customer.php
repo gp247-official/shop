@@ -131,7 +131,10 @@ if (!function_exists('gp247_customer_address_mapping') && !in_array('gp247_custo
             'address1' => config('validation.customer.address1_required', 'required|string|max:100'),
         ];
         if (gp247_config('customer_lastname')) {
-            $validate['last_name'] = config('validation.customer.last_name_required', 'required|string|max:100');
+            // Same rule as the customer form: the shop decides whether a last name is required.
+            $validate['last_name'] = gp247_config('customer_lastname_required')
+                ? config('validation.customer.last_name_required', 'required|string|max:100')
+                : config('validation.customer.last_name_null', 'nullable|string|max:100');
             $dataAddress['last_name'] = $dataRaw['last_name']??'';
         }
         // Address fields: which are shown, which are required and their rules come from
@@ -226,7 +229,9 @@ if (!function_exists('gp247_customer_data_insert_mapping') && !in_array('gp247_c
         // WHY isset: the validator builds its rules through this mapping BEFORE validating, so a
         // JSON body without the key (API register) must reach the "password required" rule (422)
         // instead of crashing here (500). Forms always post the key, so their result is unchanged.
-        if (isset($dataRaw['password'])) {
+        // An empty password (an admin creating the account) is stored as none: the hash of '' looked like a
+        // password while nobody could sign in with it. The customer chooses one through "forgot password".
+        if (isset($dataRaw['password']) && $dataRaw['password'] !== '') {
             $dataInsert['password'] = gp247_password_hash($dataRaw['password']);
         }
 
@@ -235,9 +240,9 @@ if (!function_exists('gp247_customer_data_insert_mapping') && !in_array('gp247_c
             'first_name' => config('validation.customer.first_name', 'required|string|max:100'),
             'email'      => gp247_config_admin('customer_email')
                 ? (gp247_config_admin('customer_email_required')
-                    ? config('validation.customer.email', 'required|string|email|max:255').$emailUnique
-                    : config('validation.customer.email_null', 'nullable|string|email|max:255').$emailUnique)
-                : 'sometimes|nullable|string|email|max:255',
+                    ? config('validation.customer.email', 'required|string|email|max:150').$emailUnique
+                    : config('validation.customer.email_null', 'nullable|string|email|max:150').$emailUnique)
+                : 'sometimes|nullable|string|email|max:150',
             'password'   => gp247_customer_validate_password()['password_confirm'],
         ];
 
@@ -281,7 +286,7 @@ if (!function_exists('gp247_customer_data_insert_mapping') && !in_array('gp247_c
 
         if (gp247_config('customer_phone')) {
             if (gp247_config('customer_phone_required')) {
-                $validate['phone'] = config('validation.customer.phone_required', 'regex:/^0[^0][0-9\-]{6,12}$/');
+                $validate['phone'] = config('validation.customer.phone_required', 'required|regex:/^0[^0][0-9\-]{6,12}$/');
             } else {
                 $validate['phone'] = config('validation.customer.phone_null', 'nullable|regex:/^0[^0][0-9\-]{6,12}$/');
             }
@@ -314,7 +319,8 @@ if (!function_exists('gp247_customer_data_insert_mapping') && !in_array('gp247_c
             } else {
                 $validate['sex'] = config('validation.customer.sex_null', 'nullable|integer|max:10');
             }
-            if (!empty($dataRaw['sex'])) {
+            // WHY not empty(): 0 is a value here (women).
+            if ((string) ($dataRaw['sex'] ?? '') !== '') {
                 $dataInsert['sex'] = $dataRaw['sex'];
             }
         }
@@ -430,6 +436,13 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
         if (isset($dataRaw['status'])) {
             $dataUpdate['status']  = $dataRaw['status'];
         }
+        // A field that was sent empty is cleared; one that was not sent keeps its value (an app may send
+        // only what changed). NULL, not '': the columns are nullable and e-mail is unique.
+        $take = static function (string $field) use (&$dataUpdate, $dataRaw): void {
+            if (array_key_exists($field, $dataRaw)) {
+                $dataUpdate[$field] = $dataRaw[$field] === '' ? null : $dataRaw[$field];
+            }
+        };
         $validate = [
             'first_name' => config('validation.customer.first_name', 'required|string|max:100'),
             'password' => gp247_customer_validate_password()['password_nullable'],
@@ -448,13 +461,11 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
         if (gp247_config_admin('customer_email')) {
             $emailUnique = '|unique:"'.ShopCustomer::class.'",email,'.$dataRaw['id'].',id';
             if (gp247_config_admin('customer_email_required')) {
-                $validate['email'] = config('validation.customer.email', 'required|string|email|max:255').$emailUnique;
+                $validate['email'] = config('validation.customer.email', 'required|string|email|max:150').$emailUnique;
             } else {
-                $validate['email'] = config('validation.customer.email_null', 'nullable|string|email|max:255').$emailUnique;
+                $validate['email'] = config('validation.customer.email_null', 'nullable|string|email|max:150').$emailUnique;
             }
-            if (!empty($dataRaw['email'])) {
-                $dataUpdate['email'] = $dataRaw['email'];
-            }
+            $take('email');
         }
         // Stored address of the customer being edited: an unchanged address is not checked again.
         $currentAddress = !empty($dataRaw['id'])
@@ -469,9 +480,7 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
             } else {
                 $validate['last_name'] = config('validation.customer.last_name_null', 'nullable|string|max:100');
             }
-            if (!empty($dataRaw['last_name'])) {
-                $dataUpdate['last_name'] = $dataRaw['last_name'];
-            }
+            $take('last_name');
         }
 
         // Address fields: which are shown, which are required and their rules come from
@@ -484,27 +493,25 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
         );
         $validate = array_merge($validate, $addressSet->rulesFor(['city', 'district', 'ward', 'address1', 'address2', 'address3']));
         foreach (['city', 'district', 'ward', 'address1', 'address2', 'address3'] as $addressField) {
-            if ($addressSet->shows($addressField) && !empty($dataRaw[$addressField])) {
-                $dataUpdate[$addressField] = $dataRaw[$addressField];
+            if ($addressSet->shows($addressField)) {
+                $take($addressField);
             }
         }
 
 
         if (gp247_config('customer_phone')) {
             if (gp247_config('customer_phone_required')) {
-                $validate['phone'] = config('validation.customer.phone_required', 'regex:/^0[^0][0-9\-]{6,12}$/');
+                $validate['phone'] = config('validation.customer.phone_required', 'required|regex:/^0[^0][0-9\-]{6,12}$/');
             } else {
                 $validate['phone'] = config('validation.customer.phone_null', 'nullable|regex:/^0[^0][0-9\-]{6,12}$/');
             }
-            if (!empty($dataRaw['phone'])) {
-                $dataUpdate['phone'] = $dataRaw['phone'];
-            }
+            $take('phone');
         }
 
         $validate = array_merge($validate, $addressSet->rulesFor(['country', 'postcode']));
         foreach (['country', 'postcode'] as $addressField) {
-            if ($addressSet->shows($addressField) && !empty($dataRaw[$addressField])) {
-                $dataUpdate[$addressField] = $dataRaw[$addressField];
+            if ($addressSet->shows($addressField)) {
+                $take($addressField);
             }
         }
 
@@ -514,9 +521,7 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
             } else {
                 $validate['company'] = config('validation.customer.company_null', 'nullable|string|max:100');
             }
-            if (!empty($dataRaw['company'])) {
-                $dataUpdate['company'] = $dataRaw['company'];
-            }
+            $take('company');
         }
 
         if (gp247_config('customer_sex')) {
@@ -525,9 +530,7 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
             } else {
                 $validate['sex'] = config('validation.customer.sex_null', 'nullable|integer|max:10');
             }
-            if (!empty($dataRaw['sex'])) {
-                $dataUpdate['sex'] = $dataRaw['sex'];
-            }
+            $take('sex');
         }
 
         if (gp247_config('customer_birthday')) {
@@ -536,9 +539,7 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
             } else {
                 $validate['birthday'] = config('validation.customer.birthday_null', 'nullable|date|date_format:Y-m-d');
             }
-            if (!empty($dataRaw['birthday'])) {
-                $dataUpdate['birthday'] = $dataRaw['birthday'];
-            }
+            $take('birthday');
         }
 
         if (gp247_config('customer_group')) {
@@ -547,6 +548,7 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
             } else {
                 $validate['group'] = config('validation.customer.group_null', 'nullable|integer|max:10');
             }
+            // The group always has a value: an empty one keeps what the customer has.
             if (!empty($dataRaw['group'])) {
                 $dataUpdate['group'] = $dataRaw['group'];
             }
@@ -560,8 +562,8 @@ if (!function_exists('gp247_customer_data_edit_mapping') && !in_array('gp247_cus
                 $validate['first_name_kana'] = config('validation.customer.name_kana_null', 'nullable|string|max:100');
                 $validate['last_name_kana'] = config('validation.customer.name_kana_null', 'nullable|string|max:100');
             }
-            $dataUpdate['first_name_kana'] = $dataRaw['first_name_kana']?? '';
-            $dataUpdate['last_name_kana'] = $dataRaw['last_name_kana']?? '';
+            $take('first_name_kana');
+            $take('last_name_kana');
         }
 
         $messages = [
