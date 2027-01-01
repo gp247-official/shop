@@ -133,6 +133,10 @@ class ProductFilter extends BaseFrontComponent
         $this->initialCategory = $initialCategory;
         $this->initialTag      = $initialTag;
         $this->sort            = $this->normalizedSort($this->sort);
+        if (!ShopProduct::pricesShown()) {
+            // The query ignores it too; dropped here so the page does not show it as an active filter.
+            $this->price = '';
+        }
 
         // Pre-fill keyword only when URL carries no existing value
         if ($this->keyword === '' && $initialKeyword !== '') {
@@ -258,7 +262,7 @@ class ProductFilter extends BaseFrontComponent
         $min = (int) round(((int) gp247_text_plain(data: $this->priceMin, stripTags: true)) / $rate);
         $max = (int) round(((int) gp247_text_plain(data: $this->priceMax, stripTags: true)) / $rate);
 
-        if ($min <= 0 && $max <= 0) {
+        if (!ShopProduct::pricesShown() || ($min <= 0 && $max <= 0)) {
             $this->price = '';
         } elseif ($max > 0 && $min > $max) {
             // Swap if min > max to avoid empty results

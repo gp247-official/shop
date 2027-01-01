@@ -2,6 +2,8 @@
 
 namespace GP247\Shop\Api\Support;
 
+use GP247\Shop\Models\ShopProduct;
+
 /**
  * Field allowlists of the v1 storefront/member REST API (ApiFieldAllowlist specs).
  * Internal columns — cost price, supplier, stock counters, approval flag, order
@@ -48,4 +50,29 @@ final class ShopApiFields
         'address_id', 'postcode', 'city', 'district', 'ward', 'address1', 'address2', 'address3', 'company',
         'country', 'phone', 'status', 'group', 'email_verified_at', 'created_at', 'updated_at',
     ];
+
+    /**
+     * Blank the prices of a public product row while the store hides them, as v2 does.
+     *
+     * @param array<string, mixed> $product Row filtered by self::PRODUCT.
+     * @return array<string, mixed>
+     */
+    public static function hidePrices(array $product): array
+    {
+        if (ShopProduct::pricesShown()) {
+            return $product;
+        }
+        foreach (['price', 'promotion_price'] as $key) {
+            if (array_key_exists($key, $product)) {
+                $product[$key] = null;
+            }
+        }
+        foreach (is_array($product['attributes'] ?? null) ? $product['attributes'] : [] as $i => $attribute) {
+            if (is_array($attribute) && array_key_exists('add_price', $attribute)) {
+                $product['attributes'][$i]['add_price'] = null;
+            }
+        }
+
+        return $product;
+    }
 }

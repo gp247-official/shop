@@ -48,7 +48,7 @@
     <div class="flex gap-4 overflow-x-auto no-scrollbar snap-x pb-2">
         @foreach ($promotionProducts as $product)
             <div class="relative snap-start shrink-0 w-[46%] sm:w-[31%] lg:w-[19%]">
-                <span class="badge-brand absolute top-2 start-2 z-10">-{{ $product->getPercentDiscount() }}%</span>
+                @if (gp247_config('product_price', config('app.storeId')))<span class="badge-brand absolute top-2 start-2 z-10">-{{ $product->getPercentDiscount() }}%</span>@endif
                 @livewire('gp247-shop-front::product-card', ['productId' => $product->id], key('product-card-'.$product->id))
             </div>
         @endforeach

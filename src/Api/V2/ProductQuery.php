@@ -11,7 +11,8 @@ use Illuminate\Database\Eloquent\Builder;
 
 /**
  * Declared filters, sorts and search of product lists in REST API v2 (public and
- * admin share them; the admin list adds status/approve filters).
+ * admin share them; the admin list adds status/approve filters). While the store hides its
+ * prices, the public list does not know the price filters and the price sort.
  *
  * @aidlc-unit compat-foundation
  * @aidlc-story US-CMP-api-v2-query-parameters
@@ -38,18 +39,25 @@ final class ProductQuery
             $filters['status'] = fn (Builder $q, string $v) => $q->where($t . '.status', (int) $v);
             $filters['approve'] = fn (Builder $q, string $v) => $q->where($t . '.approve', (int) $v);
             $filters['supplier_id'] = fn (Builder $q, string $v) => $q->where($t . '.supplier_id', $v);
+        } elseif (!ShopProduct::pricesShown()) {
+            unset($filters['price_min'], $filters['price_max']);
         }
         return $filters;
     }
 
     /**
+     * @param bool $admin Administrators always sort by price.
      * @return array<string, string>
      */
-    public static function sorts(): array
+    public static function sorts(bool $admin = false): array
     {
         $t = (new ShopProduct)->getTable();
+        $sorts = ['price' => $t . '.price', 'created_at' => $t . '.created_at', 'sort' => $t . '.sort', 'sku' => $t . '.sku'];
+        if (!$admin && !ShopProduct::pricesShown()) {
+            unset($sorts['price']);
+        }
 
-        return ['price' => $t . '.price', 'created_at' => $t . '.created_at', 'sort' => $t . '.sort', 'sku' => $t . '.sku'];
+        return $sorts;
     }
 
     /**

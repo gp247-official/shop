@@ -41,7 +41,7 @@ class AdminController extends RootFrontController
         $query = ApiStoreScope::apply(ShopProduct::query())->with($shape->with(array_merge(['descriptions', 'promotionPrice', 'categories:id'], ProductPurchaseData::RELATIONS)));
 
         return ApiQuery::page($query, $request, fn ($p) => (new ProductResource($p, $lang, true, false, $shape))->resolve($request),
-            ProductQuery::filters(true), ProductQuery::sorts(), ProductQuery::search(), changedSince: true, shape: $shape);
+            ProductQuery::filters(true), ProductQuery::sorts(true), ProductQuery::search(), changedSince: true, shape: $shape);
     }
 
     /**

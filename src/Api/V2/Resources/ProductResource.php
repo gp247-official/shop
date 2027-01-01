@@ -5,6 +5,7 @@ namespace GP247\Shop\Api\V2\Resources;
 use GP247\Core\Api\V2\ApiQuery;
 use GP247\Core\Api\V2\ApiShapeSelection;
 use GP247\Shop\Api\Support\Commerce\ProductPurchaseData;
+use GP247\Shop\Models\ShopProduct;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
@@ -101,6 +102,6 @@ class ProductResource extends JsonResource
      */
     private function showsPrice(): bool
     {
-        return $this->admin || (bool) gp247_config('product_price', config('app.storeId'));
+        return $this->admin || ShopProduct::pricesShown();
     }
 }

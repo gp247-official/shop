@@ -48,7 +48,10 @@ class FrontShop extends RootFrontController
             ->where((new ShopCategory)->getTable() . '.id', $id)
             ->first();
         if ($category) {
-            return response()->json(ApiFieldAllowlist::one($category, ShopApiFields::CATEGORY), 200);
+            $row = ApiFieldAllowlist::one($category, ShopApiFields::CATEGORY);
+            $row['products'] = array_map(fn (array $product) => ShopApiFields::hidePrices($product), $row['products'] ?? []);
+
+            return response()->json($row, 200);
         } else {
             return ApiErrorResponder::notFound();
         }
@@ -68,7 +71,10 @@ class FrontShop extends RootFrontController
             ->with('builds')
             ->with('groups')
             ->jsonPaginate();
-        return response()->json(ApiFieldAllowlist::page($products, ShopApiFields::PRODUCT), 200);
+        return response()->json(
+            ApiFieldAllowlist::page($products, ShopApiFields::PRODUCT)->through(fn (array $product) => ShopApiFields::hidePrices($product)),
+            200
+        );
     }
 
     /**
@@ -89,7 +95,7 @@ class FrontShop extends RootFrontController
             ->where((new ShopProduct)->getTable() . '.id', $id)
             ->first();
         if ($product) {
-            return response()->json(ApiFieldAllowlist::one($product, ShopApiFields::PRODUCT), 200);
+            return response()->json(ShopApiFields::hidePrices(ApiFieldAllowlist::one($product, ShopApiFields::PRODUCT)), 200);
         } else {
             return ApiErrorResponder::notFound();
         }

@@ -19,6 +19,7 @@
 --}}
 <div wire:loading.class="opacity-50 pointer-events-none" class="transition-opacity">
     @php($currencySymbol = gp247_currency_info()['symbol'] ?? gp247_currency_code())
+    @php($showPrices = (bool) gp247_config('product_price', config('app.storeId')))
     <div class="card mb-4" data-testid="shop-product-filter">
         <div class="flex flex-col md:flex-row gap-3 p-4">
             <div class="relative flex-1">
@@ -37,14 +38,17 @@
                     <option value="">{{ gp247_language_render('filter_sort.featured') }}</option>
                     <option value="id_desc">{{ gp247_language_render('filter_sort.id_desc') }}</option>
                     <option value="sold_desc">{{ gp247_language_render('filter_sort.best_selling') }}</option>
+                    @if ($showPrices)
                     <option value="price_asc">{{ gp247_language_render('filter_sort.price_asc') }}</option>
                     <option value="price_desc">{{ gp247_language_render('filter_sort.price_desc') }}</option>
+                    @endif
                     <option value="name_asc">{{ gp247_language_render('filter_sort.name_asc') }}</option>
                 </select>
             </label>
         </div>
 
         <div class="flex flex-wrap items-center gap-x-8 gap-y-4 px-4 py-3 border-t border-ink-100">
+            @if ($showPrices)
             <div class="flex flex-wrap items-center gap-3">
                 <span class="text-sm font-medium text-ink-700">
                     {{ gp247_language_render('filter_sort.price_range') }}
@@ -57,6 +61,7 @@
                     <button type="button" wire:click="applyPrice" class="btn-primary h-10" data-testid="shop-product-filter-price-apply">{{ gp247_language_render('filter_sort.apply') }}</button>
                 </div>
             </div>
+            @endif
 
             @if ($brands->count())
             <div class="flex flex-wrap items-center gap-3">

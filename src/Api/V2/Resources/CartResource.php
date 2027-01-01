@@ -65,6 +65,9 @@ final class CartResource
         // WHY the same expression as the order line: the price shown must be the price filed.
         $unitPrice = gp247_currency_value($product->getFinalPrice() + gp247_cart_options_price($options));
 
+        // Hidden prices: the line stays listed (not_for_sale) without amounts, like the product itself.
+        $shown = ShopProduct::pricesShown();
+
         $reason = null;
         if (!$product->allowSale()) {
             $reason = 'not_for_sale';
@@ -80,8 +83,8 @@ final class CartResource
             'image'       => gp247_file($product->getThumb()),
             'qty'         => (float) $line->qty,
             'options'     => self::options($options),
-            'unit_price'  => $unitPrice,
-            'line_total'  => $unitPrice * $line->qty,
+            'unit_price'  => $shown ? $unitPrice : null,
+            'line_total'  => $shown ? $unitPrice * $line->qty : null,
             'purchasable' => $reason === null,
             'reason'      => $reason,
         ];
@@ -96,9 +99,10 @@ final class CartResource
     private static function options(array $options): array
     {
         $out = [];
+        $shown = ShopProduct::pricesShown();
         foreach ($options as $groupId => $encoded) {
             $parts = explode('__', (string) $encoded);
-            $out[] = ['group_id' => (string) $groupId, 'name' => $parts[0], 'add_price' => (float) ($parts[1] ?? 0)];
+            $out[] = ['group_id' => (string) $groupId, 'name' => $parts[0], 'add_price' => $shown ? (float) ($parts[1] ?? 0) : null];
         }
 
         return $out;

@@ -133,7 +133,12 @@ class ShopAccountController extends RootFrontController
             return redirect()->back()->withErrors($v->errors());
         }
         // Also signs the customer out of every API client (US-LW-password-change-revokes-api-sessions).
-        app(CustomerAccountService::class)->changePassword($dataUser, (string) $password_old, (string) $password);
+        try {
+            app(CustomerAccountService::class)->changePassword($dataUser, (string) $password_old, (string) $password);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            // The form shows a wrong old password from this key.
+            return redirect()->back()->with(['password_old_error' => $e->validator->errors()->first('password_old')]);
+        }
 
         return redirect(gp247_route_front('customer.index'))
             ->with(['success' => gp247_language_render('customer.update_success')]);

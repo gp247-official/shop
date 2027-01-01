@@ -548,15 +548,34 @@ class ShopProduct extends Model
         return round((($this->price - $this->getFinalPrice()) / $this->price) * 100);
     }
 
+    /**
+     * Whether this store shows its prices to visitors (shop setting `product_price`). While it
+     * does not, no public answer may carry a price or let a visitor work one out.
+     *
+     * @return bool
+     *
+     * @aidlc-unit storefront
+     * @aidlc-story US-LW-005, US-CMP-api-public-field-allowlist
+     */
+    public static function pricesShown(): bool
+    {
+        return (bool) gp247_config('product_price', config('app.storeId'));
+    }
+
     public function renderAttributeDetails()
     {
         $subPath = 'common.shop_render_attribute';
         $view = gp247_shop_process_view('GP247TemplatePath::' . gp247_store_info('template'),$subPath);
         gp247_check_view($view);
+        $attributes = $this->attributes()->get();
+        if (!self::pricesShown()) {
+            // WHY here: every template's option list prints the surcharge; the cart reads it from the database.
+            $attributes->each(fn ($attribute) => $attribute->setAttribute('add_price', 0));
+        }
         return  view(
             $view,
             [
-                'details' => $this->attributes()->get()->groupBy('attribute_group_id'),
+                'details' => $attributes->groupBy('attribute_group_id'),
                 'groups' => ShopAttributeGroup::getListAll(),
             ]
         );
@@ -621,6 +640,7 @@ class ShopProduct extends Model
      * can reason about, so it only drives the default order (no `filter_sort` at all).
      * `id_asc` (oldest first) is no longer offered in the dropdown but stays accepted so
      * existing links and template overrides that still render it keep working.
+     * The price orders are not accepted while the store hides its prices.
      *
      * @param string|null $key Raw `filter_sort` value.
      * @return array{0: string, 1: string}|null Null for an empty or unknown key (= default order).
@@ -639,7 +659,9 @@ class ShopProduct extends Model
             'id_asc'     => ['id', 'asc'],
         ];
 
-        return $map[(string) $key] ?? null;
+        $pair = $map[(string) $key] ?? null;
+
+        return $pair !== null && $pair[0] === 'price_final' && !self::pricesShown() ? null : $pair;
     }
 
     /**
@@ -1079,12 +1101,12 @@ class ShopProduct extends Model
     }
 
     /**
-     * Set range price
+     * Set range price; ignored while the store hides its prices.
      *
      */
     public function setRangePrice($price)
     {
-        if ($price) {
+        if ($price && self::pricesShown()) {
             $this->gp247_range_price = $price;
         }
         return $this;

@@ -161,6 +161,8 @@ if (!function_exists('gp247_cart_process_data') && !in_array('gp247_cart_process
     function gp247_cart_process_data($cartItem)
     {
         $attributesGroup = \GP247\Shop\Models\ShopAttributeGroup::pluck('name', 'id')->all();
+        // A line put in the cart before the store hid its prices is still listed, without amounts.
+        $pricesShown = \GP247\Shop\Models\ShopProduct::pricesShown();
         $dataFinal = [];
         foreach ($cartItem as $item) {
             $product = (new \GP247\Shop\Models\ShopProduct)->start()->getDetail($item->id, null, $item->storeId);
@@ -175,7 +177,7 @@ if (!function_exists('gp247_cart_process_data') && !in_array('gp247_cart_process
             foreach ($item->options as $groupAtt => $att) {
                 $processOptions[] = [
                     'name' => $attributesGroup[$groupAtt],
-                    'value' => gp247_render_option_price($att),
+                    'value' => gp247_render_option_price($pricesShown ? $att : explode('__', (string) $att)[0]),
                     // Snapshot slug (3rd '__' segment), empty-safe for legacy 2-segment
                     // options; surfaced so the checkout confirm step can display it
                     // (US-LW-attribute-slug-order, mod 20260825T135923).
@@ -189,7 +191,7 @@ if (!function_exists('gp247_cart_process_data') && !in_array('gp247_cart_process
                 'process_product_image' => $product->getImage(),
                 'process_product_url' => $url,
                 'process_product_show_price' => $product->showPrice(),
-                'process_product_price_subtotal' => $priceTotal,
+                'process_product_price_subtotal' => $pricesShown ? $priceTotal : 0,
                 'process_product_display_vendor' => $product->displayVendor(),
                 'process_cart_id' => $item->rowId,
                 'process_store_id' => $item->storeId,

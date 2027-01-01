@@ -150,14 +150,15 @@ class CustomerAccountService
 
     /**
      * Change the password of $customer after checking the old one, then revoke every
-     * API credential except $keepTokenId (the API session asking for the change).
+     * API credential except $keepTokenId (the API session asking for the change). An account
+     * whose password has changed since $customer was read keeps that newer password.
      *
      * @param ShopCustomer $customer
      * @param string       $old
      * @param string       $new
      * @param int|null     $keepTokenId
      * @return void
-     * @throws ValidationException When the old password is wrong.
+     * @throws ValidationException When the old password is wrong, or no longer the current one.
      */
     public function changePassword(ShopCustomer $customer, string $old, string $new, ?int $keepTokenId = null): void
     {
@@ -166,10 +167,21 @@ class CustomerAccountService
                 'password_old' => gp247_language_render('customer.password_old_notcorrect'),
             ]);
         }
-        $customer->password = gp247_password_hash($new);
-        // WHY keeping(): the ShopCustomer `updated` hook revokes every API credential when
-        // the password changes; the API session changing it must survive.
-        ApiSessions::keeping($keepTokenId, fn () => $customer->save());
+        $newHash = gp247_password_hash($new);
+        $customer->getConnection()->transaction(function () use ($customer, $newHash, $keepTokenId): void {
+            // WHY: the old password was checked against the row as it was read; only write while
+            // the account still has that very password.
+            $stored = ShopCustomer::query()->whereKey($customer->getKey())->lockForUpdate()->toBase()->value('password');
+            if (!hash_equals((string) $customer->getRawOriginal('password'), (string) $stored)) {
+                throw ValidationException::withMessages([
+                    'password_old' => gp247_language_render('customer.password_old_notcorrect'),
+                ]);
+            }
+            $customer->password = $newHash;
+            // WHY keeping(): the ShopCustomer `updated` hook revokes every API credential when
+            // the password changes; the API session changing it must survive.
+            ApiSessions::keeping($keepTokenId, fn () => $customer->save());
+        });
     }
 
     /**

@@ -23,7 +23,8 @@ final class CommercePayload
     public const TYPES = ['view_item', 'add_to_cart', 'begin_checkout', 'purchase'];
 
     /**
-     * One product, e.g. the product page or an add to cart.
+     * One product, e.g. the product page or an add to cart. Without price and value while the
+     * store hides its prices: the event is printed on the page.
      *
      * @param ShopProduct          $product
      * @param int|float            $qty
@@ -32,6 +33,9 @@ final class CommercePayload
      */
     public static function forProduct(ShopProduct $product, $qty = 1, array $options = []): array
     {
+        if (!ShopProduct::pricesShown()) {
+            return ['items' => [self::itemWithoutPrice($product, (string) $product->name, $qty)]];
+        }
         $price = self::money(gp247_currency_value($product->getFinalPrice() + ($options ? gp247_cart_options_price($options) : 0)));
         $item = self::item($product, (string) $product->name, $price, $qty);
 
@@ -40,6 +44,7 @@ final class CommercePayload
 
     /**
      * Cart lines being checked out, re-priced from the catalogue like the order will be.
+     * Without price and value while the store hides its prices.
      *
      * @param iterable $lines CartItem objects or their array form.
      * @return array<string, mixed>
@@ -48,10 +53,15 @@ final class CommercePayload
     {
         $items = [];
         $value = 0.0;
+        $pricesShown = ShopProduct::pricesShown();
         foreach ($lines as $line) {
             $line = CartItem::hydrate($line);
             $product = (new ShopProduct())->getDetail(key: $line->id, type: 'id', storeId: $line->storeId);
             if (!$product) {
+                continue;
+            }
+            if (!$pricesShown) {
+                $items[] = self::itemWithoutPrice($product, (string) $line->name, $line->qty);
                 continue;
             }
             $price = self::money(gp247_currency_value($product->getFinalPrice() + gp247_cart_options_price($line->options)));
@@ -59,7 +69,9 @@ final class CommercePayload
             $value += $price * (float) $line->qty;
         }
 
-        return ['currency' => (string) gp247_currency_code(), 'value' => self::money($value), 'items' => $items];
+        return $pricesShown
+            ? ['currency' => (string) gp247_currency_code(), 'value' => self::money($value), 'items' => $items]
+            : ['items' => $items];
     }
 
     /**
@@ -117,6 +129,20 @@ final class CommercePayload
             'price' => $price,
             'quantity' => (float) $qty,
         ];
+    }
+
+    /**
+     * @param ShopProduct $product
+     * @param string      $name
+     * @param int|float   $qty
+     * @return array<string, mixed>
+     */
+    private static function itemWithoutPrice(ShopProduct $product, string $name, $qty): array
+    {
+        $item = self::item($product, $name, 0.0, $qty);
+        unset($item['price']);
+
+        return $item;
     }
 
     /**

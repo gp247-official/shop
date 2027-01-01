@@ -7,6 +7,7 @@ use GP247\Shop\Front\Livewire\Concerns\AddsProductToCart;
 use GP247\Shop\Models\ShopProduct;
 use GP247\Shop\Services\CartItem;
 use GP247\Shop\Services\CartService;
+use Livewire\Attributes\Locked;
 
 /**
  * Livewire component for storefront cart interactions.
@@ -33,7 +34,8 @@ class CartManager extends BaseFrontComponent
 {
     use AddsProductToCart;
 
-    /** @var string CartService instance name: default | wishlist | compare */
+    /** @var string CartService instance name: default | wishlist | compare; chosen by the page, never by the browser. */
+    #[Locked]
     public string $instance = 'default';
 
     /** @var string|null Last error message to surface in the view */
